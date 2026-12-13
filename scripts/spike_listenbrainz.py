@@ -22,7 +22,8 @@ result >= 70%.
 
 Per-song output holds the playlist's contents: it is written only under a git-ignored
 path (the script refuses otherwise). Share the printed aggregates, never the JSONL.
-A ListenBrainz outage ends the run cleanly with the rows done so far; rerun with
+A query Labs rejects (it 503s some inputs) is recorded as failed and the run goes on; a
+ListenBrainz outage ends the run cleanly with the rows done so far; rerun with
 ``--skip-from`` that JSONL to continue. ``--only-from`` measures just an earlier run's songs.
 
     BYP_CONTACT=you@example.org uv run python scripts/spike_listenbrainz.py \
@@ -45,6 +46,7 @@ from typing import Any
 
 from better_yt_playlist.listenbrainz import (
     ListenBrainzClient,
+    ListenBrainzRequestFailed,
     ListenBrainzUnavailable,
     MusicApi,
 )
@@ -71,6 +73,7 @@ class Row:
     artist_mbid: str | None = None
     listens: int | None = None
     weak: bool = False
+    request_failed: bool = False  # Labs rejected this song's query: counted as unidentified
     similar_in_playlist: int | None = None
     similar_artists_in_playlist: int | None = None
 
@@ -161,6 +164,7 @@ def summarize(rows: list[Row], baseline: dict[str, float]) -> dict[str, Any]:
             sum(r.recording_mbid is None and r.artist_mbid is not None for r in rows)
         ),
         "weak": share(sum(r.weak for r in rows)),
+        "request_failed": sum(r.request_failed for r in rows),
         "track_ge1": share(sum(map(has_track, rows))),
         "track_ge5": share(sum((r.similar_in_playlist or 0) >= 5 for r in rows)),
         "artist_only": share(sum(has_artist(r) and not has_track(r) for r in rows)),
@@ -224,6 +228,8 @@ def main() -> int:
         for i, song in enumerate(todo, 1):
             try:
                 row = measure(api, song, in_playlist)
+            except ListenBrainzRequestFailed:
+                row = Row(song, request_failed=True)
             except ListenBrainzUnavailable as exc:
                 stopped = str(exc)
                 break

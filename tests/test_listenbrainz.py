@@ -13,6 +13,7 @@ from better_yt_playlist.listenbrainz import (
     ListenBrainzClient,
     ListenBrainzConfigError,
     ListenBrainzError,
+    ListenBrainzRequestFailed,
     ListenBrainzUnavailable,
     RecordingHit,
     RetryPolicy,
@@ -169,24 +170,47 @@ def test_top_recordings_uses_the_mbid_as_a_path_segment() -> None:
 
 def test_503_is_retried_with_backoff_then_succeeds() -> None:
     time = FakeTime()
-    transport = ScriptedTransport((503, {}), (503, {}), (200, []))
+    # attempt 1: 503; attempt 2: 503, so a health probe (also 503: the service is down);
+    # attempt 3 succeeds
+    transport = ScriptedTransport((503, {}), (503, {}), (503, {}), (200, []))
     _client(transport, time).search_recordings("q")
-    assert len(transport.calls) == 3
-    assert [s for s in time.sleeps if s >= 1.0 and s != 1.1] == [5.0, 10.0]
+    assert len(transport.calls) == 4
+    assert [s for s in time.sleeps if s > 2] == [5.0, 10.0]  # backoffs, not pacing
 
 
 def test_retry_after_is_honoured_and_capped() -> None:
     time = FakeTime()
     transport = ScriptedTransport(
-        (429, {}, {"Retry-After": "7"}), (503, {}, {"Retry-After": "9999"}), (200, [])
+        (429, {}, {"Retry-After": "7"}),
+        (503, {}, {"Retry-After": "9999"}),
+        (503, {}),  # the health probe after the second failure
+        (200, []),
     )
     _client(transport, time).search_recordings("q")
     assert [s for s in time.sleeps if s > 2] == [7.0, 30.0]
 
 
 def test_persistent_503_raises_unavailable_after_max_attempts() -> None:
-    transport = ScriptedTransport(*[(503, {})] * 3)
+    transport = ScriptedTransport(*[(503, {})] * 4)  # 3 attempts and the probe after the 2nd
     with pytest.raises(ListenBrainzUnavailable, match="503"):
+        _client(transport).search_recordings("q")
+    assert len(transport.calls) == 4
+
+
+def test_a_request_the_service_keeps_rejecting_is_not_an_outage() -> None:
+    # Labs answers 503 for some inputs, deterministically, while serving everything else.
+    # attempt 1: 503; attempt 2: 503, then the probe (a known-good query) answers 200.
+    transport = ScriptedTransport((503, {}), (503, {}), (200, []))
+    with pytest.raises(ListenBrainzRequestFailed) as exc:
+        _client(transport).search_recordings("one poisonous query")
+    assert not isinstance(exc.value, ListenBrainzUnavailable)
+    assert len(transport.calls) == 3
+    assert "radiohead" in transport.calls[2][0]  # the probe is a fixed, known-good query
+
+
+def test_rate_limiting_never_triggers_the_probe() -> None:
+    transport = ScriptedTransport(*[(429, {})] * 3)
+    with pytest.raises(ListenBrainzUnavailable):
         _client(transport).search_recordings("q")
     assert len(transport.calls) == 3
 

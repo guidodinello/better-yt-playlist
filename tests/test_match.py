@@ -10,7 +10,11 @@ from support.playlist import PLAYLIST, seed_playlist
 
 from better_yt_playlist import db
 from better_yt_playlist.lastfm import LastfmError, TrackInfo
-from better_yt_playlist.listenbrainz import ListenBrainzUnavailable, RecordingHit
+from better_yt_playlist.listenbrainz import (
+    ListenBrainzRequestFailed,
+    ListenBrainzUnavailable,
+    RecordingHit,
+)
 from better_yt_playlist.match import (
     WEAK_LISTENS,
     Identity,
@@ -356,3 +360,34 @@ def test_title_free_text_hit_below_the_floor_is_ignored() -> None:
         artist_mbids={"m-aria": "a"},
     )
     assert identify_title(api, title, None) is None
+
+
+def test_a_rejected_query_is_retried_with_fewer_words() -> None:
+    long_track = "one two three four five six seven eight nine ten"
+    full = f"Aria Vega {long_track}"
+    short = " ".join(full.split()[:8])
+    hit = RecordingHit("m-long", "Aria Vega", long_track)
+    api = FakeMusicApi(
+        hits={short: [hit]},
+        listen_counts={"m-long": 5000},
+        artist_mbids={"m-long": ARTIST_MBID},
+        rejected={full},
+    )
+    got = identify_names(api, "Aria Vega", long_track)
+    assert got is not None and got.recording_mbid == "m-long"
+    assert api.queries == [full, short]
+
+
+def test_a_query_rejected_twice_raises_rather_than_reporting_not_found() -> None:
+    long_track = "one two three four five six seven eight nine ten"
+    full = f"Aria Vega {long_track}"
+    api = FakeMusicApi(rejected={full, " ".join(full.split()[:8])})
+    with pytest.raises(ListenBrainzRequestFailed):
+        identify_names(api, "Aria Vega", long_track)
+
+
+def test_a_short_rejected_query_has_nothing_shorter_to_try() -> None:
+    api = FakeMusicApi(rejected={"Aria Vega Night Drive"})
+    with pytest.raises(ListenBrainzRequestFailed):
+        identify_names(api, "Aria Vega", "Night Drive")
+    assert api.queries == ["Aria Vega Night Drive"]

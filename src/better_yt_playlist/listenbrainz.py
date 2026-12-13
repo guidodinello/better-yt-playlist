@@ -19,8 +19,14 @@ Endpoints:
 Labs answers 503 for stretches (it killed the 2026-12-12 spike run), so
 429/5xx and network errors are retried with a long backoff before giving up
 with :class:`ListenBrainzUnavailable`; callers stop the run there and resume
-later. Responses are parsed here into small frozen dataclasses, skipping
-entries that lack a name or an MBID.
+later. But Labs also answers 503, deterministically, to some individual queries
+while serving every other one (found on the first song of the holdout run). After
+the second failed attempt on a 5xx the client therefore asks Labs a known-good
+query: if that works, the service is up and the request is the problem, so it
+raises :class:`ListenBrainzRequestFailed` (skip this song) instead of ending the run.
+
+Responses are parsed here into small frozen dataclasses, skipping entries that lack
+a name or an MBID.
 """
 
 from __future__ import annotations
@@ -49,6 +55,8 @@ SIMILARITY_ALGORITHM = (
 _TIMEOUT_S = 30.0
 _POPULARITY_CHUNK = 50
 _RETRYABLE = frozenset({429, 500, 502, 503, 504})
+_HEALTH_URL = f"{LABS_URL}/recording-search/json?query=radiohead+creep"
+_PROBE_AFTER_ATTEMPT = 2
 
 
 class ListenBrainzError(RuntimeError):
@@ -61,6 +69,10 @@ class ListenBrainzConfigError(ListenBrainzError):
 
 class ListenBrainzUnavailable(ListenBrainzError):
     """Still failing (429, 5xx or no network) after every retry: stop and resume later."""
+
+
+class ListenBrainzRequestFailed(ListenBrainzError):
+    """The service keeps answering 5xx to this request but answers others: skip it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,11 +296,27 @@ class ListenBrainzClient:
                     )
                 failure = f"HTTP {resp.status}"
                 retry_after = _seconds(resp.headers.get("Retry-After"))
+                if (
+                    resp.status >= HTTPStatus.INTERNAL_SERVER_ERROR
+                    and attempt == _PROBE_AFTER_ATTEMPT
+                    and self._service_ok()
+                ):
+                    raise ListenBrainzRequestFailed(
+                        f"{path} was rejected ({failure}) while the service answers other requests"
+                    )
             if attempt < self._policy.max_attempts:
                 self._sleep(self._backoff(attempt, retry_after))
         raise ListenBrainzUnavailable(
             f"{path} failed after {self._policy.max_attempts} attempts ({failure})"
         )
+
+    def _service_ok(self) -> bool:
+        """Whether a known-good query is answered: tells a bad request from an outage."""
+        self._pace()
+        try:
+            return self._transport(_HEALTH_URL, None, self._user_agent).status == HTTPStatus.OK
+        except OSError:
+            return False
 
     def _wait_out_rate_limit(self, headers: Mapping[str, str]) -> None:
         """When the window is used up, wait for it to reset before the next call."""

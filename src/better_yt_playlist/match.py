@@ -33,7 +33,7 @@ from enum import StrEnum
 
 from .db import connect
 from .lastfm import LastfmApi, LastfmClient, TrackInfo
-from .listenbrainz import MusicApi, RecordingHit
+from .listenbrainz import ListenBrainzRequestFailed, MusicApi, RecordingHit
 from .titles import (
     Agreement,
     agreement,
@@ -55,6 +55,9 @@ MIN_LISTENERS = 1_000
 # ones in the 2026-12 spike (median 863 vs 3.5 listens; keeps 73% of the correct, 26% of the
 # wrong). A match below it is flagged weak, not refused: names agreeing is what identifies it.
 WEAK_LISTENS = 46
+# Labs 503s some queries and not their shorter prefixes (a 16-word query failed, its first
+# 12 words did not): on a rejected query, try this many leading words once.
+_SHORT_QUERY_WORDS = 8
 _SEARCH_LIMIT = 10
 
 
@@ -180,7 +183,7 @@ def identify_title(api: MusicApi, title: str, channel_title: str | None) -> Iden
             return found
         artist_only = found
 
-    hits = api.search_recordings(clean_title(title))
+    hits = _search(api, clean_title(title))
     listens = api.listens([h.recording_mbid for h in hits])
     popular = [
         h
@@ -202,6 +205,21 @@ def identify_title(api: MusicApi, title: str, channel_title: str | None) -> Iden
     return artist_only
 
 
+def _search(api: MusicApi, query: str) -> list[RecordingHit]:
+    """``api.search_recordings``, retrying a query the service rejects with fewer words.
+
+    A query still rejected raises :class:`ListenBrainzRequestFailed`: that is not "no such
+    song", so the caller must not record the song as not found.
+    """
+    try:
+        return api.search_recordings(query)
+    except ListenBrainzRequestFailed:
+        words = query.split()
+        if len(words) <= _SHORT_QUERY_WORDS:
+            raise
+        return api.search_recordings(" ".join(words[:_SHORT_QUERY_WORDS]))
+
+
 def _identify(
     api: MusicApi,
     query: str,
@@ -216,7 +234,7 @@ def _identify(
     The best agreement wins (exact over loose), then the most listens: ListenBrainz
     has several recordings of one song and only the popular one has similarity data.
     """
-    hits = api.search_recordings(query)
+    hits = _search(api, query)
     if not hits:
         return None
     listens = api.listens([h.recording_mbid for h in hits])

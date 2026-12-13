@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from better_yt_playlist.lastfm import LastfmApi, SimilarArtist, SimilarTrack, TrackInfo
 from better_yt_playlist.listenbrainz import (
+    ListenBrainzRequestFailed,
     ListenBrainzUnavailable,
     MusicApi,
     RecordingHit,
@@ -88,6 +89,8 @@ class FakeMusicApi:
     top: dict[str, list[RecordingHit]] = field(default_factory=dict[str, list[RecordingHit]])
     queries: list[str] = field(default_factory=list[str])
     unavailable: bool = False
+    # Queries the service rejects (503) while serving every other one.
+    rejected: set[str] = field(default_factory=set[str])
 
     def _check(self) -> None:
         if self.unavailable:
@@ -96,6 +99,8 @@ class FakeMusicApi:
     def search_recordings(self, query: str) -> list[RecordingHit]:
         self._check()
         self.queries.append(query)
+        if query in self.rejected:
+            raise ListenBrainzRequestFailed(f"rejected {query!r}")
         return self.hits.get(query, [])
 
     def artist_mbid(self, recording_mbid: str) -> str | None:
