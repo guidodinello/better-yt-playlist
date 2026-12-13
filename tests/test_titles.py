@@ -129,6 +129,8 @@ def test_norm_keeps_different_songs_apart() -> None:
         (("Aria Vega", "Night Drive"), ("Noor", "Night Drive"), Agreement.NONE),
         # a track that merely contains the words is not the same track
         (("Aria Vega", "Night"), ("Aria Vega", "Night Drive"), Agreement.NONE),
+        # a different act whose name merely extends the artist's
+        (("Drake", "Hello"), ("Drake Bell", "Hello"), Agreement.NONE),
         (("", "Night Drive"), ("", "Night Drive"), Agreement.EXACT),
         (("Aria Vega", ""), ("Aria Vega", "Night Drive"), Agreement.NONE),
     ],
@@ -149,6 +151,18 @@ def test_agreement_orders_exact_above_loose() -> None:
         ("Aria Vega", "Noor", False),
         ("", "Noor", False),
         ("The Weeknd Quartet", "Weeknd Quartet", True),
+        # a credit separator or a featured name: the same act, one more name
+        ("Aria Vega", "Aria Vega feat. Noor", True),
+        ("Aria Vega", "Aria Vega, Noor", True),
+        ("Aria Vega", "Aria Vega x Noor", True),
+        ("Aria Vega", "Aria Vega y Noor", True),
+        ("Wisin & Yandel", "Wisin & Yandel", True),
+        # a longer name is another act, not a credit
+        ("Queen", "Queen Latifah", False),
+        ("Prince", "Prince Royce", False),
+        ("Drake", "Drake Bell", False),
+        ("Muse", "Muse Dash", False),
+        ("Queen Latifah", "Queen", False),
     ],
 )
 def test_artists_agree(a: str, b: str, expected: bool) -> None:

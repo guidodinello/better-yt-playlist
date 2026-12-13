@@ -238,6 +238,36 @@ def test_same_artist_other_track_yields_only_the_artist() -> None:
     )
 
 
+def test_artist_only_rejects_a_distinct_longer_named_artist() -> None:
+    # "Prince" must not borrow "Prince Royce"'s artist MBID because the words overlap.
+    other = RecordingHit("m-royce", "Prince Royce", "Stand By Me")
+    api = FakeMusicApi(
+        hits={"Prince Purple Rain": [other]},
+        listen_counts={"m-royce": 900_000},
+        artist_mbids={"m-royce": "a-royce"},
+    )
+    assert identify_names(api, "Prince", "Purple Rain") is None
+
+
+@pytest.mark.parametrize("credit", ["Aria Vega feat. Noor", "Aria Vega & Noor", "Aria Vega, Noor"])
+def test_artist_only_accepts_a_featured_or_joint_credit(credit: str) -> None:
+    other = RecordingHit("m-other", credit, "Day Drive")
+    got = identify_names(_api(other), "Aria Vega", "Night Drive")
+    assert got is not None and (got.recording_mbid, got.artist_mbid) == (None, ARTIST_MBID)
+
+
+def test_artist_only_prefers_the_real_artist_over_a_more_popular_namesake() -> None:
+    real = RecordingHit("m-real", "Aria Vega", "Day Drive")
+    namesake = RecordingHit("m-ext", "Aria Vega Quartet", "Day Drive")
+    api = FakeMusicApi(
+        hits={"Aria Vega Night Drive": [namesake, real]},
+        listen_counts={"m-real": 10, "m-ext": 800_000},
+        artist_mbids={"m-real": ARTIST_MBID, "m-ext": "a-quartet"},
+    )
+    got = identify_names(api, "Aria Vega", "Night Drive")
+    assert got is not None and got.artist_mbid == ARTIST_MBID
+
+
 def test_artist_only_uses_the_most_listened_artist_hit() -> None:
     a = RecordingHit("m-a", "Aria Vega", "Day Drive")
     b = RecordingHit("m-b", "Aria Vega", "Noon Drive")

@@ -193,19 +193,37 @@ def _tokens(text: str) -> frozenset[str]:
     return frozenset(_norm_part(text).split()) - _STOPWORDS
 
 
+# What separates the names of one credit: "A & B", "A x B", "A y B", "A, B", "A with B".
+# ("feat." is already cut off by ``_clean_artist``.)
+_CREDIT_SEPARATOR_RE = re.compile(r"\s+(?:x|&|and|y|with|vs\.?)\s+|\s*,\s*", re.IGNORECASE)
+
+
+def _credited_names(artist: str) -> frozenset[str]:
+    """The names a credit lists, each as its significant words: "A & B" → {"a", "b"}."""
+    names = (
+        " ".join(w for w in _norm_part(part).split() if w not in _STOPWORDS)
+        for part in _CREDIT_SEPARATOR_RE.split(_clean_artist(artist))
+    )
+    return frozenset(n for n in names if n)
+
+
 def artists_agree(a: str, b: str) -> bool:
-    """Whether one artist credit's words contain the other's (an extra credited name is fine)."""
-    ta, tb = _tokens(_clean_artist(a)), _tokens(_clean_artist(b))
-    return bool(ta and tb and (ta <= tb or tb <= ta))
+    """Whether two credits share a credited name: "A" is in "A & B" or "A feat. B".
+
+    Whole names, not words: "Queen" is not "Queen Latifah", "Prince" is not
+    "Prince Royce", "Drake" is not "Drake Bell".
+    """
+    return bool(_credited_names(a) & _credited_names(b))
 
 
 def agreement(artist: str, track: str, other_artist: str, other_track: str) -> Agreement:
     """Whether two (artist, track) pairs name the same song.
 
     ``EXACT`` when the :func:`norm` keys match. ``LOOSE`` when the artist credits
-    contain one another's words and the tracks have the same words: this catches
-    an extra credited name ("A" vs "A & B") and small wording differences, but
-    never a different track, so the same artist's other songs stay apart.
+    share a credited name and the tracks have the same words: this catches an extra
+    credited name ("A" vs "A & B") and small wording differences, but never a
+    different track (the same artist's other songs stay apart) or a different act
+    whose name extends this one's ("Drake" vs "Drake Bell").
     """
     if norm(artist, track) == norm(other_artist, other_track):
         return Agreement.EXACT
