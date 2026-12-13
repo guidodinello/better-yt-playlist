@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/projects/better-yt-playlist
-# BYP_LASTFM_API_KEY and BYP_SONGS_PLAYLIST, as for byp-sync.service.
+# BYP_CONTACT and BYP_SONGS_PLAYLIST, as for byp-sync.service.
 EnvironmentFile=%h/projects/better-yt-playlist/byp.env
 # yt-dlp from `uv tool install yt-dlp` lives in ~/.local/bin (see byp-serve.service).
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
