@@ -10,7 +10,7 @@ StartLimitBurst=3
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/better-yt-playlist
-# BYP_LASTFM_API_KEY and BYP_SONGS_PLAYLIST, as for byp-sync.service.
+# BYP_CONTACT and BYP_SONGS_PLAYLIST, as for byp-sync.service.
 EnvironmentFile=%h/projects/better-yt-playlist/byp.env
 # The user manager's PATH lacks ~/.local/bin, where `uv tool install yt-dlp` puts
 # it; without yt-dlp the page offers no new songs.

@@ -3,13 +3,27 @@
 Where the song features are going. The core playlist tooling (sync, query,
 reorder, clean, Watch Later import) is described in [`SPEC.md`](SPEC.md).
 
-## Stage A — Last.fm similarity ✅
+## Stage A — song similarity ✅ (Last.fm until 2026-12, now ListenBrainz)
 
 `byp match` / `byp similar` / `byp discover` (see the README). Similarity is
-collaborative: "listeners who like X also like Y", from Last.fm's
-`track.getSimilar`. Strong on cultural/scene links across genres; weak on
-obscure tracks (slowed/sped-up edits, small uploaders), where Last.fm has no
-data and the commands return nothing.
+collaborative: "listeners who like X also like Y", from ListenBrainz's
+similar-recordings and similar-artists datasets (Last.fm's `track.getSimilar`
+until its read API became Pro-only on 2026-12-01). Strong on cultural/scene
+links across genres; weak on obscure tracks (slowed/sped-up edits, small
+uploaders), where there is no data and the commands return nothing.
+
+**The move to ListenBrainz (2026-12).** Measured on the playlist's songs: a
+holdout of 264 songs the tuning never saw gave 86% identified to a MusicBrainz
+recording, 42% with track-level similar songs already in the playlist, 36%
+artist fallback only and 22% nothing (78% any result); the 513 songs the
+identification rule was tuned on gave 88% / 41% / 30% / 29%. All 813 matched
+rows resolved to 88% recordings. That is below Last.fm's clean October numbers
+(92% any result, 71.5% track-level on a comparable slice): the datasets only
+exist for popular recordings (1000+ listens reached ~57-63%, under that 0%).
+Lesson from the migration: a relative gate ("at least 55% of Last.fm's
+coverage") was sound, but the Pi's Last.fm cache it was first compared with had
+been polluted by false-empty answers cached for 30 days, so empty answers now
+expire after 3 days.
 
 ## Stage B — audio-embedding similarity (deferred)
 
@@ -18,7 +32,9 @@ Last.fm gives 69% of them track-level similar songs already in the playlist
 (54% with five or more), 23% only the artist fallback, and 8% nothing. With
 ~92% covered, Stage B would serve the ~8% plus the unmatched songs — not worth
 the pipeline and ToS cost yet. Revisit if the artist-fallback results (23%)
-feel weak in practice.
+feel weak in practice. **Revisit now (2026-12):** on ListenBrainz about a fifth
+of songs get nothing and a third only the artist fallback, so Stage B would cover
+much more than it did against Last.fm.
 
 "Sounds like" similarity (tempo, timbre, energy, mood) from the audio itself,
 to cover what Stage A can't: tracks Last.fm doesn't know, and "more with this
@@ -97,11 +113,11 @@ after 7 days.
 
 **Why FastAPI.** The routes only parse the request and call the same
 `play.seed_queue` / `play.artist_queue` as the CLI. Plain `def` routes run in a
-thread pool, so each request opens its own SQLite connection and Last.fm client
+thread pool, so each request opens its own SQLite connection and ListenBrainz client
 (a connection can't cross threads; the client's rate limiter isn't
 thread-safe). It's an optional extra so the CLI stays at three dependencies.
 
-**Not yet.** Fixing a bad Last.fm match from the page (`match --set`): it writes
+**Not yet.** Fixing a bad match from the page (`match --set`): it writes
 to the database, and the page has no authentication.
 
 ## Smaller follow-ups

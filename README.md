@@ -54,19 +54,21 @@ byp reorder --dry-run       # list the moves without spending quota
 byp reorder                 # apply up to --budget units today (default 9500)
 ```
 
-### Songs: similar and discover (Last.fm)
+### Songs: similar and discover (ListenBrainz)
 
 For a music playlist, `byp` can find songs *like* one you already have, using
-[Last.fm](https://www.last.fm)'s similarity data. You need a free API key
-(<https://www.last.fm/api/account/create>); no Last.fm account login is
-involved, and none of this spends YouTube API quota.
+[ListenBrainz](https://listenbrainz.org) and [MusicBrainz](https://musicbrainz.org)
+data. No account or API key is needed, only a contact address for the
+User-Agent the ListenBrainz API asks every client to send; none of this spends
+YouTube API quota.
 
 ```bash
-export BYP_LASTFM_API_KEY=...            # required
+export BYP_CONTACT=you@example.com        # required: your contact, sent in the User-Agent
 export BYP_SONGS_PLAYLIST=PLxxxxxxxx     # default --playlist for the commands below
 
 byp sync "$BYP_SONGS_PLAYLIST"           # mirror it first
-byp match                                # map each video to a Last.fm (artist, track)
+byp match                                # map each video to a MusicBrainz (artist, track)
+byp match --resolve                      # only fill the MusicBrainz ids of already-matched songs
 byp match --retry                        # also retry ones not found last time
 byp match --set VIDEO_ID "Artist" "Track"   # fix one by hand; never overwritten
 
@@ -80,12 +82,12 @@ The seed is a video id or text from the song's title/artist/track, matched
 forgivingly (any word order, no accents needed, typos and prefixes OK); the
 best match wins, and only a tie between different songs gets you the list to
 pick from. Many less-known songs
-have no track-level similarity on Last.fm; then (and whenever track-level
+have no track-level similarity; then (and whenever track-level
 results come up short) both commands fill in from **similar artists** —
 marked `via artist` in the output. That fallback is unreliable for artist
-names shared by several acts (Last.fm merges them into one profile). `discover` finds each
+names shared by several acts. `discover` finds each
 recommendation on YouTube with a yt-dlp search (no quota). Similarity results
-are cached for 30 days and YouTube lookups indefinitely, so repeat runs are
+are cached for 30 days (an empty answer for 3) and YouTube lookups indefinitely, so repeat runs are
 instant.
 
 #### A page for the phone: `byp serve`
@@ -107,7 +109,7 @@ byp serve --host 0.0.0.0                 # reachable from other devices
 ```
 
 There's no authentication: it's read-only apart from matching a seed song to
-Last.fm, but anyone who can reach the port can use it. Keep it on a private
+ListenBrainz, but anyone who can reach the port can use it. Keep it on a private
 network. Ours runs on a Raspberry Pi and the phone reaches it over
 [Tailscale](https://tailscale.com) (`systemd/byp-serve.service`, port 8765; it
 reads the same `byp.env` as the daily timer below):
@@ -121,15 +123,15 @@ systemctl --user daemon-reload && systemctl --user enable --now byp-serve.servic
 #### Keeping it current (daily timer)
 
 `systemd/byp-sync.{service,timer}` run `byp sync` then `byp match` daily at
-03:00 Montevideo, so new songs are mirrored and mapped to Last.fm without
+03:00 Montevideo, so new songs are mirrored and mapped to MusicBrainz without
 running anything by hand. The same run then syncs the Watch Later (Import)
 playlist (`BYP_TARGET_PLAYLIST`) and runs `byp clean` on it (~400 units
 together); a failure there doesn't stop the songs steps. Matching only looks at songs not tried before. The
 service reads a plain `KEY=value` file, `byp.env` (gitignored): systemd doesn't
-understand the `export` lines in `.lastfm.env`.
+understand `export` lines.
 
 ```bash
-sed -E 's/^export //' .lastfm.env > byp.env && chmod 600 byp.env
+echo "BYP_CONTACT=you@example.com" > byp.env && chmod 600 byp.env
 echo "BYP_SONGS_PLAYLIST=PLxxxxxxxx" >> byp.env
 echo "BYP_TARGET_PLAYLIST=PLyyyyyyyy" >> byp.env   # Watch Later (Import)
 ln -s "$PWD"/systemd/byp-{sync,warm}.service "$PWD"/systemd/byp-sync.timer ~/.config/systemd/user/
@@ -140,12 +142,12 @@ journalctl --user -u byp-warm.service      # logs of the warm-up below
 
 After a successful sync, `byp-warm.service` runs `byp warm`. It builds every
 song's queue the way the page does (and again with "only new artists"), so the
-Last.fm calls and yt-dlp searches a first tap would make are already cached and
+ListenBrainz calls and yt-dlp searches a first tap would make are already cached and
 the tap doesn't wait ~20 s. It searches one at a time with a pause in between,
 stops after an hour (`--max-minutes`) or after 10 failed searches in a row
 (YouTube throttling), and the next night continues where it stopped. The first
 round over a whole playlist takes several nights. After that only new songs and
-Last.fm's 30-day refreshes cost anything. A failed search is never cached as
+the 30-day cache refreshes cost anything. A failed search is never cached as
 "not found", so it's retried later.
 
 Headless, the stored OAuth token has to keep refreshing on its own. A Google
@@ -182,7 +184,7 @@ byp query "SELECT p.title FROM playlist_items p JOIN track_metadata m USING (vid
            WHERE m.artist = 'Tame Impala' AND p.removed_at IS NULL"
 ```
 
-Similarity data: Last.fm. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for what's
+Similarity data: [ListenBrainz](https://listenbrainz.org) and [MusicBrainz](https://musicbrainz.org) (core data CC0; tags and ratings are never stored). See [`docs/ROADMAP.md`](docs/ROADMAP.md) for what's
 next (audio-based similarity).
 
 ### Columns in `playlist_items`

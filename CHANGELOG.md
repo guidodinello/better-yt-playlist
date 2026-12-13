@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Song similarity now comes from ListenBrainz and MusicBrainz instead of Last.fm,
+  whose read API became Pro-only on 2026-12-01. `byp match`, `byp similar`,
+  `byp discover`, `byp play`, `byp warm` and `byp serve` need `BYP_CONTACT` (a
+  contact address for the ListenBrainz User-Agent) instead of
+  `BYP_LASTFM_API_KEY`. Songs are keyed by MusicBrainz ids; `byp match` fills
+  them in for songs matched before. Results are cached for 30 days, an empty
+  answer for 3. Coverage is lower than Last.fm's was (see `docs/ROADMAP.md`).
+  A ListenBrainz outage makes `match` and `warm` log a warning and exit 0
+- Run `byp match --resolve` once after upgrading, before `byp serve` or
+  `byp warm` need the new ids
+
 ### Added
 - `byp match --resolve` fills a ListenBrainz/MusicBrainz identity
   (`recording_mbid`, `artist_mbid`, `listens`, `resolved_at` on `track_metadata`)
