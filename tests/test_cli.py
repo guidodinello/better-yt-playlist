@@ -112,3 +112,11 @@ def test_match_other_lastfm_error_still_fails(
             body={"error": 13, "message": "Invalid method signature"},
         )
     assert isinstance(exc.value.__cause__, LastfmError)
+
+
+def test_match_resolve_needs_a_contact(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("BYP_DB", str(tmp_path / "t.db"))
+    monkeypatch.delenv("BYP_CONTACT", raising=False)
+    monkeypatch.setattr("sys.argv", ["byp", "match", "--playlist", "PLx", "--resolve"])
+    with pytest.raises(SystemExit, match="BYP_CONTACT"):
+        cli.main()
