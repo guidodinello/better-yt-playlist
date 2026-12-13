@@ -8,7 +8,7 @@
     byp clean [--playlist ID]    delete duplicate and unavailable entries, a bit at a time
     byp import-history           store the account's watch history (yt-dlp, no quota)
     byp stats [PLAYLIST]         facts about a playlist: channels, durations, age, views
-    byp match                    map songs to Last.fm (artist, track)
+    byp match                    map songs to a canonical (artist, track)
     byp similar "<song>"         songs in the playlist similar to one of them
     byp discover "<song>"        similar songs not in the playlist, with YouTube links
     byp warm                     look up every song's new songs ahead of time (daily timer)
@@ -141,7 +141,9 @@ def main() -> int:
     )
 
     songs_default = os.environ.get("BYP_SONGS_PLAYLIST")
-    p_match = sub.add_parser("match", help="Map playlist songs to Last.fm (artist, track)")
+    p_match = sub.add_parser(
+        "match", help="Map playlist songs to a canonical (artist, track) on ListenBrainz"
+    )
     p_match.add_argument("--playlist", default=songs_default, help="(default: $BYP_SONGS_PLAYLIST)")
     p_match.add_argument(
         "--retry", action="store_true", help="Also retry songs previously not found"
@@ -273,17 +275,17 @@ def main() -> int:
     if args.command in ("match", "similar", "discover"):
         if not args.playlist:
             raise SystemExit("no playlist — pass --playlist or set BYP_SONGS_PLAYLIST")
-        from .lastfm import LastfmError, LastfmUnavailable
+        from .listenbrainz import ListenBrainzError, ListenBrainzUnavailable
 
         try:
             _run_song_command(args)
-        except LastfmUnavailable as exc:
+        except ListenBrainzUnavailable as exc:
             if args.command != "match":
-                raise SystemExit(f"Last.fm: {exc}") from exc
+                raise SystemExit(f"ListenBrainz: {exc}") from exc
             # Nightly unit: keep the sync going; rows already stored are kept.
-            logger.warning("Last.fm unavailable, skipping match: %s", exc)
-        except LastfmError as exc:
-            raise SystemExit(f"Last.fm: {exc}") from exc
+            logger.warning("ListenBrainz unavailable, skipping match: %s", exc)
+        except ListenBrainzError as exc:
+            raise SystemExit(f"ListenBrainz: {exc}") from exc
         return 0
 
     if args.command == "sync":
@@ -452,8 +454,18 @@ def _run_song_command(args: argparse.Namespace) -> None:
             set_manual(conn, *args.set)
             logger.info("pinned %s as %s — %s", *args.set)
             return
-        stats = match_playlist(args.playlist, retry=args.retry, conn=conn)
-        logger.info("matched %d, not found %d", stats.matched, stats.not_found)
+        from .listenbrainz import ListenBrainzClient
+        from .match import resolve_missing
+
+        api = ListenBrainzClient.from_env()
+        stats = match_playlist(args.playlist, retry=args.retry, conn=conn, api=api)
+        logger.info(
+            "matched %d, not found %d, rejected %d", stats.matched, stats.not_found, stats.failed
+        )
+        # Rows matched before the move to ListenBrainz get their MBIDs here (the first run
+        # does them all); an outage stops this and the next run continues.
+        resolved = resolve_missing(conn, api, retry=args.retry)
+        logger.info("resolved %d, not found %d", resolved.resolved, resolved.not_found)
         for line in stats.unmatched_titles:
             logger.info("  not found: %s", line)
         if stats.unmatched_titles:

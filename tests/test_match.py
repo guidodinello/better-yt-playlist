@@ -9,7 +9,7 @@ from support.fakes import FakeLastfm, FakeMusicApi
 from support.playlist import PLAYLIST, seed_playlist
 
 from better_yt_playlist import db
-from better_yt_playlist.lastfm import LastfmError, TrackInfo
+from better_yt_playlist.lastfm import TrackInfo
 from better_yt_playlist.listenbrainz import (
     ListenBrainzRequestFailed,
     ListenBrainzUnavailable,
@@ -104,41 +104,42 @@ def test_match_playlist_stores_matches_and_not_found(conn: sqlite3.Connection) -
     seed_playlist(
         conn,
         [
-            ("v1", "Adele - Rolling in the Deep (Official Music Video)", "Adele"),
+            ("v1", "Aria Vega - Night Drive (Official Video)", "Aria Vega"),
             ("v2", "GTA San Andreas Theme Song Full ! !", "Buttonik"),
-            ("v1", "Adele - Rolling in the Deep (Official Music Video)", "Adele"),  # duplicate
+            ("v1", "Aria Vega - Night Drive (Official Video)", "Aria Vega"),  # duplicate
         ],
     )
-    api = FakeLastfm(known=[TrackInfo("Adele", "Rolling in the Deep", None, None)])
 
-    stats = match_playlist(PLAYLIST, conn=conn, api=api)
+    stats = match_playlist(PLAYLIST, conn=conn, api=_api(NIGHT))
 
     assert (stats.matched, stats.not_found) == (1, 1)
     meta = _meta(conn)
-    assert (meta["v1"]["artist"], meta["v1"]["status"]) == ("Adele", "matched")
+    assert (meta["v1"]["artist"], meta["v1"]["status"]) == ("Aria Vega", "matched")
+    assert (meta["v1"]["recording_mbid"], meta["v1"]["artist_mbid"]) == ("m-night", ARTIST_MBID)
+    assert meta["v1"]["source"] == "parsed" and meta["v1"]["resolved_at"] is not None
     assert meta["v2"]["status"] == "not_found"
 
 
 def test_rerun_skips_known_and_retry_revisits_not_found(conn: sqlite3.Connection) -> None:
-    seed_playlist(conn, [("v1", "Some Obscure Thing", None)])
-    match_playlist(PLAYLIST, conn=conn, api=FakeLastfm())
+    seed_playlist(conn, [("v1", "Aria Vega - Night Drive", None)])
+    match_playlist(PLAYLIST, conn=conn, api=FakeMusicApi())
+    assert _meta(conn)["v1"]["status"] == "not_found"
 
-    thing = TrackInfo("X", "Thing", None, None, listeners=5_000)
-    api = FakeLastfm(search_results={"Some Obscure Thing": [thing]}, known=[thing])
+    api = _api(NIGHT)
     assert match_playlist(PLAYLIST, conn=conn, api=api).matched == 0
+    assert api.queries == []  # a known row, even not_found, is not asked again
     assert match_playlist(PLAYLIST, conn=conn, api=api, retry=True).matched == 1
-    assert _meta(conn)["v1"]["artist"] == "X"
+    assert _meta(conn)["v1"]["artist"] == "Aria Vega"
 
 
 def test_manual_rows_are_never_overwritten(conn: sqlite3.Connection) -> None:
-    seed_playlist(conn, [("v1", "Adele - Hello", "Adele")])
-    set_manual(conn, "v1", "Adele", "Hello (Live)")
-    api = FakeLastfm(known=[TrackInfo("Adele", "Hello", None, None)])
+    seed_playlist(conn, [("v1", "Aria Vega - Night Drive", "Aria Vega")])
+    set_manual(conn, "v1", "Aria Vega", "Night Drive (Live)")
 
-    match_playlist(PLAYLIST, conn=conn, api=api, retry=True)
+    match_playlist(PLAYLIST, conn=conn, api=_api(NIGHT), retry=True)
 
     row = _meta(conn)["v1"]
-    assert (row["track"], row["status"]) == ("Hello (Live)", "manual")
+    assert (row["track"], row["status"]) == ("Night Drive (Live)", "manual")
 
 
 def test_set_manual_rejects_unknown_video(conn: sqlite3.Connection) -> None:
@@ -146,25 +147,33 @@ def test_set_manual_rejects_unknown_video(conn: sqlite3.Connection) -> None:
         set_manual(conn, "nope", "A", "B")
 
 
-def test_progress_is_kept_when_lastfm_fails_mid_run(conn: sqlite3.Connection) -> None:
-    class FailsOnSecond(FakeLastfm):
-        def track_info(self, artist: str, track: str) -> TrackInfo | None:
-            if artist == "Boom":
-                raise LastfmError("network error")
-            return super().track_info(artist, track)
-
-    seed_playlist(conn, [("v1", "Adele - Hello", "Adele"), ("v2", "Boom - Bang", "x")])
-    api = FailsOnSecond(known=[TrackInfo("Adele", "Hello", None, None, listeners=10_000)])
-    with pytest.raises(LastfmError):
+def test_progress_is_kept_when_listenbrainz_fails_mid_run(conn: sqlite3.Connection) -> None:
+    seed_playlist(
+        conn, [("v1", "Aria Vega - Night Drive", None), ("v2", "Zed Moon - Low Tide", None)]
+    )
+    api = _api(NIGHT)
+    api.unavailable_after = 1  # the second song's search hits an outage
+    with pytest.raises(ListenBrainzUnavailable):
         match_playlist(PLAYLIST, conn=conn, api=api)
     assert set(_meta(conn)) == {"v1"}
 
 
+def test_a_rejected_query_is_left_unmatched_for_the_next_run(conn: sqlite3.Connection) -> None:
+    seed_playlist(conn, [("v1", "Aria Vega - Night Drive", None)])
+    api = _api(NIGHT)
+    api.rejected = {"Aria Vega Night Drive"}
+    stats = match_playlist(PLAYLIST, conn=conn, api=api)
+    assert (stats.matched, stats.not_found, stats.failed) == (0, 0, 1)
+    assert _meta(conn) == {}  # no row: the next run asks again
+
+
 def test_dead_and_removed_videos_are_skipped(conn: sqlite3.Connection) -> None:
-    seed_playlist(conn, [("dead", "Deleted video", None), ("gone", "Adele - Hello", "Adele")])
+    seed_playlist(
+        conn, [("dead", "Deleted video", None), ("gone", "Aria Vega - Night Drive", None)]
+    )
     conn.execute("UPDATE playlist_items SET unavailable_at = 'x' WHERE video_id = 'dead'")
     conn.execute("UPDATE playlist_items SET removed_at = 'x' WHERE video_id = 'gone'")
-    stats = match_playlist(PLAYLIST, conn=conn, api=FakeLastfm())
+    stats = match_playlist(PLAYLIST, conn=conn, api=FakeMusicApi())
     assert (stats.matched, stats.not_found) == (0, 0)
 
 

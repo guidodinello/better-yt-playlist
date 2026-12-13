@@ -32,8 +32,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from .db import connect
-from .lastfm import LastfmApi, LastfmClient, TrackInfo
-from .listenbrainz import ListenBrainzRequestFailed, MusicApi, RecordingHit
+from .lastfm import LastfmApi, TrackInfo
+from .listenbrainz import ListenBrainzClient, ListenBrainzRequestFailed, MusicApi, RecordingHit
 from .titles import (
     Agreement,
     agreement,
@@ -85,6 +85,7 @@ class MatchResult:
 class MatchStats:
     matched: int = 0
     not_found: int = 0
+    failed: int = 0  # the service rejected the query: no row, asked again next run
     unmatched_titles: list[str] = field(default_factory=list[str])
 
 
@@ -314,6 +315,15 @@ def store_identity(conn: sqlite3.Connection, video_id: str, identity: Identity) 
     )
 
 
+def store_not_found(conn: sqlite3.Connection, video_id: str) -> None:
+    """Record that ListenBrainz doesn't know the video: looked up, nothing found."""
+    now = _now()
+    conn.execute(
+        _UPSERT, (video_id, None, None, MatchStatus.NOT_FOUND, MatchSource.NONE, None, None, now)
+    )
+    conn.execute("UPDATE track_metadata SET resolved_at = ? WHERE video_id = ?", (now, video_id))
+
+
 def set_manual(conn: sqlite3.Connection, video_id: str, artist: str, track: str) -> None:
     """Pin a video's identity by hand; ``match`` never overwrites it."""
     exists = conn.execute(
@@ -333,10 +343,15 @@ def match_playlist(
     *,
     retry: bool = False,
     conn: sqlite3.Connection | None = None,
-    api: LastfmApi | None = None,
+    api: MusicApi | None = None,
 ) -> MatchStats:
+    """Identify the playlist's songs that have no ``track_metadata`` row yet.
+
+    A song the service can't identify is stored ``not_found`` (``retry`` asks again); one
+    whose query the service rejects gets no row, so the next run asks again.
+    """
     conn = conn or connect()
-    api = api or LastfmClient.from_env()
+    api = api or ListenBrainzClient.from_env()
     retry_clause = "OR m.status = 'not_found'" if retry else ""
     rows = conn.execute(
         f"""
@@ -350,23 +365,28 @@ def match_playlist(
         """,
         (playlist_id,),
     ).fetchall()
-    logger.info("matching %d videos against Last.fm", len(rows))
+    logger.info("matching %d videos against ListenBrainz", len(rows))
 
     stats = MatchStats()
     try:
         for i, row in enumerate(rows, 1):
-            result = identify(api, row["title"] or "", row["channel_title"])
-            store_result(conn, row["video_id"], result)
-            if result.info is not None:
+            try:
+                found = identify_title(api, row["title"] or "", row["channel_title"])
+            except ListenBrainzRequestFailed:
+                stats.failed += 1
+                continue
+            if found is not None:
+                store_identity(conn, row["video_id"], found)
                 stats.matched += 1
             else:
+                store_not_found(conn, row["video_id"])
                 stats.not_found += 1
                 stats.unmatched_titles.append(f"{row['video_id']}  {row['title']}")
             if i % _COMMIT_EVERY == 0:
                 conn.commit()
                 logger.info("  %d/%d", i, len(rows))
     finally:
-        # Keep what's done even if Last.fm fails mid-run; a re-run resumes.
+        # Keep what's done even if ListenBrainz fails mid-run; a re-run resumes.
         conn.commit()
     return stats
 
