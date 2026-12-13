@@ -91,6 +91,8 @@ class FakeMusicApi:
     unavailable: bool = False
     # Queries the service rejects (503) while serving every other one.
     rejected: set[str] = field(default_factory=set[str])
+    # Searches answered before the service goes down (None: never).
+    unavailable_after: int | None = None
 
     def _check(self) -> None:
         if self.unavailable:
@@ -98,6 +100,8 @@ class FakeMusicApi:
 
     def search_recordings(self, query: str) -> list[RecordingHit]:
         self._check()
+        if self.unavailable_after is not None and len(self.queries) >= self.unavailable_after:
+            raise ListenBrainzUnavailable("503")
         self.queries.append(query)
         if query in self.rejected:
             raise ListenBrainzRequestFailed(f"rejected {query!r}")

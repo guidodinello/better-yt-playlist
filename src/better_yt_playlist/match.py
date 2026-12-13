@@ -344,3 +344,62 @@ def match_playlist(
         # Keep what's done even if Last.fm fails mid-run; a re-run resumes.
         conn.commit()
     return stats
+
+
+@dataclass(slots=True)
+class ResolveStats:
+    resolved: int = 0
+    not_found: int = 0
+    failed: int = 0  # the service rejected the query: left unresolved for a later run
+
+
+def resolve_missing(
+    conn: sqlite3.Connection, api: MusicApi, *, retry: bool = False
+) -> ResolveStats:
+    """Fill the ListenBrainz identity of rows matched before it existed, by their names.
+
+    Only ``recording_mbid``, ``artist_mbid``, ``listens`` and ``resolved_at`` are written:
+    the stored names, status and source (a manual row's included) are never touched. A
+    row is marked resolved once a lookup ran, found or not; an outage never marks it,
+    so a rerun continues where this one stopped. ``retry`` also asks again for rows that
+    were resolved without finding anything.
+    """
+    again = "OR (resolved_at IS NOT NULL AND recording_mbid IS NULL AND artist_mbid IS NULL)"
+    rows = conn.execute(
+        f"""
+        SELECT video_id, artist, track FROM track_metadata
+        WHERE status IN ('matched', 'manual') AND artist IS NOT NULL AND track IS NOT NULL
+          AND (resolved_at IS NULL {again if retry else ""})
+        ORDER BY matched_at, video_id
+        """
+    ).fetchall()
+    logger.info("resolving %d rows against ListenBrainz", len(rows))
+    stats = ResolveStats()
+    try:
+        for i, row in enumerate(rows, 1):
+            try:
+                found = identify_names(api, row["artist"], row["track"])
+            except ListenBrainzRequestFailed:
+                stats.failed += 1
+                continue
+            conn.execute(
+                "UPDATE track_metadata SET recording_mbid = ?, artist_mbid = ?, listens = ?, "
+                "resolved_at = ? WHERE video_id = ?",
+                (
+                    found.recording_mbid if found else None,
+                    found.artist_mbid if found else None,
+                    found.listens if found else None,
+                    _now(),
+                    row["video_id"],
+                ),
+            )
+            if found:
+                stats.resolved += 1
+            else:
+                stats.not_found += 1
+            if i % _COMMIT_EVERY == 0:
+                conn.commit()
+                logger.info("  %d/%d", i, len(rows))
+    finally:
+        conn.commit()
+    return stats
