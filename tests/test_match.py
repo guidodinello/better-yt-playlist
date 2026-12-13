@@ -23,6 +23,7 @@ from better_yt_playlist.match import (
     identify_names,
     identify_title,
     match_playlist,
+    resolve_missing,
     set_manual,
 )
 from better_yt_playlist.titles import clean_title
@@ -391,3 +392,139 @@ def test_a_short_rejected_query_has_nothing_shorter_to_try() -> None:
     with pytest.raises(ListenBrainzRequestFailed):
         identify_names(api, "Aria Vega", "Night Drive")
     assert api.queries == ["Aria Vega Night Drive"]
+
+
+# --- resolving existing rows -----------------------------------------------------
+
+
+def _insert_meta(
+    conn: sqlite3.Connection,
+    video_id: str,
+    artist: str | None,
+    track: str | None,
+    *,
+    status: str = "matched",
+    source: str = "lastfm_search",
+    resolved_at: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO track_metadata (video_id, artist, track, status, source, matched_at, "
+        "resolved_at) VALUES (?, ?, ?, ?, ?, '2026-10-01T00:00:00Z', ?)",
+        (video_id, artist, track, status, source, resolved_at),
+    )
+    conn.commit()
+
+
+def test_old_lastfm_rows_stay_readable_and_untouched(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO track_metadata (video_id, artist, track, status, source, lastfm_url, mbid, "
+        "matched_at) VALUES ('v1', 'Aria Vega', 'Night Drive', 'matched', 'lastfm_search', "
+        "'http://lfm', 'old-mbid', '2026-10-01T00:00:00Z')"
+    )
+    conn.commit()
+    resolve_missing(conn, _api(NIGHT))
+    row = _meta(conn)["v1"]
+    assert (row["artist"], row["track"], row["status"], row["source"]) == (
+        "Aria Vega",
+        "Night Drive",
+        "matched",
+        "lastfm_search",
+    )
+    assert (row["lastfm_url"], row["mbid"], row["matched_at"]) == (
+        "http://lfm",
+        "old-mbid",
+        "2026-10-01T00:00:00Z",
+    )
+    assert (row["recording_mbid"], row["artist_mbid"], row["listens"]) == (
+        "m-night",
+        ARTIST_MBID,
+        5000,
+    )
+    assert row["resolved_at"] is not None
+
+
+def test_resolve_never_overwrites_manual_names(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive (my edit)", status="manual", source="manual")
+    api = FakeMusicApi(
+        hits={"Aria Vega Night Drive (my edit)": [RecordingHit("m1", "Aria Vega", "Night Drive")]},
+        listen_counts={"m1": 5000},
+        artist_mbids={"m1": ARTIST_MBID},
+    )
+    resolve_missing(conn, api)
+    row = _meta(conn)["v1"]
+    assert (row["artist"], row["track"], row["status"], row["source"]) == (
+        "Aria Vega",
+        "Night Drive (my edit)",
+        "manual",
+        "manual",
+    )
+
+
+def test_unavailable_does_not_mark_resolved(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive")
+    with pytest.raises(ListenBrainzUnavailable):
+        resolve_missing(conn, FakeMusicApi(unavailable=True))
+    assert _meta(conn)["v1"]["resolved_at"] is None
+
+
+def test_a_rejected_query_is_skipped_and_left_unresolved(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive")
+    _insert_meta(conn, "v2", "Zed Moon", "Low Tide")
+    api = FakeMusicApi(
+        hits={"Zed Moon Low Tide": [RecordingHit("m2", "Zed Moon", "Low Tide")]},
+        listen_counts={"m2": 5000},
+        artist_mbids={"m2": "a-zed"},
+        rejected={"Aria Vega Night Drive"},
+    )
+    stats = resolve_missing(conn, api)
+    assert stats.failed == 1 and stats.resolved == 1
+    assert _meta(conn)["v1"]["resolved_at"] is None
+    assert _meta(conn)["v2"]["recording_mbid"] == "m2"
+
+
+def test_not_found_is_marked_resolved_and_not_asked_again(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Nobody Known", "Nothing")
+    api = FakeMusicApi()
+    assert resolve_missing(conn, api).not_found == 1
+    assert _meta(conn)["v1"]["resolved_at"] is not None
+    api.queries.clear()
+    resolve_missing(conn, api)
+    assert api.queries == []
+
+
+def test_retry_asks_again_for_rows_that_were_not_found(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive", resolved_at="2026-12-01T00:00:00Z")
+    resolve_missing(conn, _api(NIGHT), retry=True)
+    assert _meta(conn)["v1"]["recording_mbid"] == "m-night"
+
+
+def test_resolve_resumes_where_it_stopped(conn: sqlite3.Connection) -> None:
+    for i, (artist, track) in enumerate([("Aria Vega", "Night Drive"), ("Zed Moon", "Low Tide")]):
+        _insert_meta(conn, f"v{i}", artist, track)
+    api = FakeMusicApi(
+        hits={
+            "Aria Vega Night Drive": [NIGHT],
+            "Zed Moon Low Tide": [RecordingHit("m2", "Zed Moon", "Low Tide")],
+        },
+        listen_counts={"m-night": 5000, "m2": 5000},
+        artist_mbids={"m-night": ARTIST_MBID, "m2": "a-zed"},
+    )
+    api.unavailable_after = 1  # the second song's search hits an outage
+    with pytest.raises(ListenBrainzUnavailable):
+        resolve_missing(conn, api)
+    assert _meta(conn)["v0"]["resolved_at"] is not None
+    assert _meta(conn)["v1"]["resolved_at"] is None
+    api.unavailable_after = None
+    api.queries.clear()
+    resolve_missing(conn, api)
+    assert api.queries == ["Zed Moon Low Tide"]
+    assert _meta(conn)["v1"]["recording_mbid"] == "m2"
+
+
+def test_artist_only_identity_stores_the_artist_mbid(conn: sqlite3.Connection) -> None:
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive")
+    other = RecordingHit("m9", "Aria Vega", "A Different Song")
+    resolve_missing(conn, _api(other))
+    row = _meta(conn)["v1"]
+    assert row["recording_mbid"] is None and row["artist_mbid"] == ARTIST_MBID
+    assert row["resolved_at"] is not None

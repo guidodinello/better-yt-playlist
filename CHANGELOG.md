@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `byp match --resolve` fills a ListenBrainz/MusicBrainz identity
+  (`recording_mbid`, `artist_mbid`, `listens`, `resolved_at` on `track_metadata`)
+  for already-matched songs by their stored names, never touching the names,
+  status or source. Needs `BYP_CONTACT` (a contact for the ListenBrainz
+  User-Agent); `--retry` also asks again for songs looked up without a result
 - `byp stats [PLAYLIST]`: facts about a playlist's live videos (size, top
   channels, durations, age, views, added per month), with watched counts when
   the watch history is imported. Defaults to `BYP_TARGET_PLAYLIST`

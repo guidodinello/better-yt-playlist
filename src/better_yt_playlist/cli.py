@@ -147,6 +147,12 @@ def main() -> int:
         "--retry", action="store_true", help="Also retry songs previously not found"
     )
     p_match.add_argument(
+        "--resolve",
+        action="store_true",
+        help="Fill the ListenBrainz identity of already-matched songs (needs BYP_CONTACT); "
+        "with --retry, also those looked up without a result",
+    )
+    p_match.add_argument(
         "--set",
         nargs=3,
         metavar=("VIDEO_ID", "ARTIST", "TRACK"),
@@ -253,6 +259,15 @@ def main() -> int:
             logger.warning("Last.fm unavailable, skipping warm: %s", exc)
         except LastfmError as exc:
             raise SystemExit(f"Last.fm: {exc}") from exc
+        return 0
+
+    if args.command == "match" and args.resolve:
+        from .listenbrainz import ListenBrainzError
+
+        try:
+            _run_resolve(args)
+        except ListenBrainzError as exc:
+            raise SystemExit(f"ListenBrainz: {exc}") from exc
         return 0
 
     if args.command in ("match", "similar", "discover"):
@@ -410,6 +425,20 @@ def _run_warm(args: argparse.Namespace) -> None:
     )
     if stats.stopped:
         logger.info("stopped early: %s — the next run continues", stats.stopped)
+
+
+def _run_resolve(args: argparse.Namespace) -> None:
+    from .db import connect
+    from .listenbrainz import ListenBrainzClient
+    from .match import resolve_missing
+
+    stats = resolve_missing(connect(), ListenBrainzClient.from_env(), retry=args.retry)
+    logger.info(
+        "resolved %d, not found %d, rejected %d (rerun to retry those)",
+        stats.resolved,
+        stats.not_found,
+        stats.failed,
+    )
 
 
 def _run_song_command(args: argparse.Namespace) -> None:
