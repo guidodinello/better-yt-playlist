@@ -71,7 +71,14 @@ CREATE TABLE IF NOT EXISTS track_metadata (
     source     TEXT NOT NULL,
     lastfm_url TEXT,
     mbid       TEXT,
-    matched_at TEXT NOT NULL
+    matched_at TEXT NOT NULL,
+    -- ListenBrainz/MusicBrainz identity, filled by `byp match` (Last.fm's lastfm_url
+    -- and mbid above are legacy, kept readable). resolved_at is set once a lookup
+    -- has run for the row, found or not; an outage never sets it.
+    recording_mbid TEXT,
+    artist_mbid    TEXT,
+    listens        INTEGER,
+    resolved_at    TEXT
 );
 
 -- Last.fm similarity cache, keyed by the seed's normalized (artist, track) so
@@ -146,12 +153,25 @@ def db_path() -> Path:
     return Path(os.environ.get("BYP_DB", "playlist.db"))
 
 
+_TRACK_METADATA_ADDED = (
+    ("recording_mbid", "TEXT"),
+    ("artist_mbid", "TEXT"),
+    ("listens", "INTEGER"),
+    ("resolved_at", "TEXT"),
+)
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns to pre-existing databases created before a schema change."""
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(quota_log)")}
     if "project" not in columns:
         conn.execute("ALTER TABLE quota_log ADD COLUMN project TEXT NOT NULL DEFAULT 'default'")
         conn.commit()
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(track_metadata)")}
+    for column, sql_type in _TRACK_METADATA_ADDED:
+        if column not in columns:
+            conn.execute(f"ALTER TABLE track_metadata ADD COLUMN {column} {sql_type}")
+            conn.commit()
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(playlist_items)")}
     for column in ("unavailable_at", "unavailable_reason", "cleaned_at"):
         if column not in columns:
