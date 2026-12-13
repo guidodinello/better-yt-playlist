@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   many for those songs
 
 ### Fixed
+- While Last.fm refuses reads (error 33), `similar`, `discover`, `play`, `warm`
+  and the page keep serving the cached similarity data however old, instead of
+  failing once the 30-day cache expires. The cache's timestamp is left alone, so
+  a working source refreshes it
 - Last.fm answers every read call with error 33 ("Pro Required") since
   2026-12-01. `byp match` and `byp warm` now log a warning and exit 0 instead of
   failing `byp-sync.service` every night, and Last.fm's own message is kept in
