@@ -47,6 +47,7 @@ from itertools import islice
 from typing import Protocol, runtime_checkable
 
 from .lastfm import LastfmApi, LastfmUnavailable, SimilarArtist, SimilarTrack, TrackInfo
+from .listenbrainz import ListenBrainzUnavailable, MusicApi, SimilarRecording
 from .match import MatchStatus, identify, store_result
 from .search import rank
 from .titles import artist_candidates, norm
@@ -54,6 +55,9 @@ from .titles import artist_candidates, norm
 logger = logging.getLogger("byp")
 
 CACHE_TTL = timedelta(days=30)
+# A successful but empty answer is kept for less: the Pi's Last.fm cache went stale
+# because empties (some of them false) were cached for the full CACHE_TTL.
+EMPTY_TTL = timedelta(days=3)
 # How many similar tracks to ask Last.fm for. Only a slice survives the
 # playlist filter in `similar`, so ask wide.
 _SIMILAR_FETCH_LIMIT = 250
@@ -243,6 +247,59 @@ def similar_for(
     )
     conn.commit()
     return tracks
+
+
+def similar_recordings_for(
+    conn: sqlite3.Connection, seed_mbid: str, *, api: MusicApi, now: datetime | None = None
+) -> list[SimilarRecording]:
+    """ListenBrainz's similar recordings for a recording MBID, scores scaled so the top is 1.0.
+
+    Cached by MBID: results for CACHE_TTL, an empty answer for EMPTY_TTL. An error is never
+    cached; if the service is down a stale cache is served, however old.
+    """
+    now = now or datetime.now(UTC)
+    fetched = conn.execute(
+        "SELECT fetched_at, empty FROM similar_recording_fetches WHERE seed_mbid = ?", (seed_mbid,)
+    ).fetchone()
+    if fetched is not None:
+        ttl = EMPTY_TTL if fetched["empty"] else CACHE_TTL
+        if fetched["fetched_at"] >= _ts(now - ttl):
+            return _cached_recordings(conn, seed_mbid)
+    try:
+        found = api.similar_recordings(seed_mbid)
+    except ListenBrainzUnavailable as exc:
+        if fetched is None:
+            raise
+        logger.info("ListenBrainz unavailable, using the stale cache for %s: %s", seed_mbid, exc)
+        return _cached_recordings(conn, seed_mbid)
+    top = max((r.score for r in found), default=0.0)
+    scaled = [
+        SimilarRecording(r.recording_mbid, r.artist, r.track, r.score / top if top > 0 else 0.0)
+        for r in found
+    ]
+    conn.execute("DELETE FROM similar_recordings WHERE seed_mbid = ?", (seed_mbid,))
+    conn.executemany(
+        "INSERT OR IGNORE INTO similar_recordings "
+        "(seed_mbid, recording_mbid, artist, track, score) VALUES (?, ?, ?, ?, ?)",
+        [(seed_mbid, r.recording_mbid, r.artist, r.track, r.score) for r in scaled],
+    )
+    conn.execute(
+        "INSERT INTO similar_recording_fetches (seed_mbid, fetched_at, empty) VALUES (?, ?, ?) "
+        "ON CONFLICT DO UPDATE SET fetched_at = excluded.fetched_at, empty = excluded.empty",
+        (seed_mbid, _ts(now), int(not scaled)),
+    )
+    conn.commit()
+    return scaled
+
+
+def _cached_recordings(conn: sqlite3.Connection, seed_mbid: str) -> list[SimilarRecording]:
+    return [
+        SimilarRecording(r["recording_mbid"], r["artist"], r["track"], r["score"])
+        for r in conn.execute(
+            "SELECT * FROM similar_recordings WHERE seed_mbid = ? ORDER BY score DESC",
+            (seed_mbid,),
+        )
+    ]
 
 
 def _cached_similar(conn: sqlite3.Connection, key: tuple[str, str]) -> list[SimilarTrack]:

@@ -103,6 +103,8 @@ class FakeMusicApi:
     )
     top: dict[str, list[RecordingHit]] = field(default_factory=dict[str, list[RecordingHit]])
     queries: list[str] = field(default_factory=list[str])
+    # Every similar_recordings / similar_artists / top_recordings call, as 'kind:mbid'.
+    calls: list[str] = field(default_factory=list[str])
     unavailable: bool = False
     # Queries the service rejects (503) while serving every other one.
     rejected: set[str] = field(default_factory=set[str])
@@ -132,14 +134,17 @@ class FakeMusicApi:
 
     def similar_recordings(self, recording_mbid: str) -> list[LbSimilarRecording]:
         self._check()
+        self.calls.append(f"similar_recordings:{recording_mbid}")
         return self.similar_recording_map.get(recording_mbid, [])
 
     def similar_artists(self, artist_mbid: str) -> list[LbSimilarArtist]:
         self._check()
+        self.calls.append(f"similar_artists:{artist_mbid}")
         return self.similar_artist_map.get(artist_mbid, [])
 
     def top_recordings(self, artist_mbid: str) -> list[RecordingHit]:
         self._check()
+        self.calls.append(f"top_recordings:{artist_mbid}")
         return self.top.get(artist_mbid, [])
 
 
