@@ -12,7 +12,8 @@ StartLimitBurst=3
 [Service]
 Type=oneshot
 WorkingDirectory=%h/projects/better-yt-playlist
-# Plain KEY=value lines: BYP_CONTACT, BYP_SONGS_PLAYLIST, BYP_TARGET_PLAYLIST.
+# Plain KEY=value lines: BYP_CONTACT, BYP_SONGS_PLAYLIST, BYP_TARGET_PLAYLIST,
+# and optionally BYP_LISTENBRAINZ_TOKEN.
 # systemd does not accept `export KEY=…` lines (the values come through unset).
 EnvironmentFile=%h/projects/better-yt-playlist/byp.env
 ExecStart=/bin/sh -c 'exec %h/projects/better-yt-playlist/.venv/bin/byp sync "$BYP_SONGS_PLAYLIST"'

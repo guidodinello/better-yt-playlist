@@ -44,7 +44,12 @@ from enum import StrEnum
 from itertools import islice
 from typing import Protocol, runtime_checkable
 
-from .listenbrainz import ListenBrainzUnavailable, MusicApi, SimilarRecording
+from .listenbrainz import (
+    ListenBrainzRequestFailed,
+    ListenBrainzUnavailable,
+    MusicApi,
+    SimilarRecording,
+)
 from .match import MatchStatus, identify_title, store_identity
 from .search import rank
 from .titles import artist_candidates, norm
@@ -279,6 +284,10 @@ def similar_recordings_for(
             raise
         logger.info("ListenBrainz unavailable, using the stale cache for %s: %s", seed_mbid, exc)
         return _cached_recordings(conn, seed_mbid)
+    except ListenBrainzRequestFailed as exc:
+        # This one request is refused (e.g. it needs a token): skip it, never cache the skip.
+        logger.info("ListenBrainz refused similar recordings for %s: %s", seed_mbid, exc)
+        return _cached_recordings(conn, seed_mbid) if fetched is not None else []
     top = max((r.score for r in found), default=0.0)
     scaled = [
         SimilarRecording(r.recording_mbid, r.artist, r.track, r.score / top if top > 0 else 0.0)
@@ -342,6 +351,10 @@ def _cached_artist_call(
             "ListenBrainz unavailable, using the stale %s cache for %s: %s", kind, artist_mbid, exc
         )
         return json.loads(row["payload"])
+    except ListenBrainzRequestFailed as exc:
+        # This one request is refused (e.g. it needs a token): skip it, never cache the skip.
+        logger.info("ListenBrainz refused %s for %s: %s", kind, artist_mbid, exc)
+        return json.loads(row["payload"]) if row is not None else []
     conn.execute(
         "INSERT OR REPLACE INTO artist_cache (kind, artist, fetched_at, payload) "
         "VALUES (?, ?, ?, ?)",

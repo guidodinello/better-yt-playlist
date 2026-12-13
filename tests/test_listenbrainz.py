@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
 from better_yt_playlist.listenbrainz import (
     CONTACT_ENV,
+    TOKEN_ENV,
     HttpResponse,
     ListenBrainzClient,
     ListenBrainzConfigError,
@@ -26,14 +28,14 @@ ARTIST = "22222222-2222-2222-2222-222222222222"
 
 
 class ScriptedTransport:
-    """Returns the scripted responses in order; records each (url, body, user agent)."""
+    """Returns the scripted responses in order; records each (url, body, headers)."""
 
     def __init__(self, *responses: tuple[int, Any] | tuple[int, Any, dict[str, str]]) -> None:
         self._responses = list(responses)
-        self.calls: list[tuple[str, Any, str]] = []
+        self.calls: list[tuple[str, Any, dict[str, str]]] = []
 
-    def __call__(self, url: str, body: bytes | None, user_agent: str) -> HttpResponse:
-        self.calls.append((url, None if body is None else json.loads(body), user_agent))
+    def __call__(self, url: str, body: bytes | None, headers: Mapping[str, str]) -> HttpResponse:
+        self.calls.append((url, None if body is None else json.loads(body), dict(headers)))
         status, payload, *rest = self._responses.pop(0)
         return HttpResponse(status, json.dumps(payload).encode(), rest[0] if rest else {})
 
@@ -44,7 +46,7 @@ class FlakyNetwork:
         self.then = then
         self.calls = 0
 
-    def __call__(self, url: str, body: bytes | None, user_agent: str) -> HttpResponse:
+    def __call__(self, url: str, body: bytes | None, headers: Mapping[str, str]) -> HttpResponse:
         self.calls += 1
         if self.calls <= self.failures:
             raise OSError("connection reset")
@@ -253,7 +255,42 @@ def test_calls_are_paced() -> None:
 def test_user_agent_carries_the_contact() -> None:
     transport = ScriptedTransport((200, []))
     _client(transport).search_recordings("q")
-    assert "me@example.org" in transport.calls[0][2]
+    assert "me@example.org" in transport.calls[0][2]["User-Agent"]
+
+
+NEEDS_TOKEN = {"code": 401, "error": "you need to provide an Auth token for this endpoint."}
+
+
+def test_a_request_that_needs_a_token_fails_alone_without_retry() -> None:
+    transport = ScriptedTransport((401, NEEDS_TOKEN))
+    with pytest.raises(ListenBrainzRequestFailed, match=TOKEN_ENV):
+        _client(transport).top_recordings(ARTIST)
+    assert len(transport.calls) == 1
+
+
+def test_without_a_token_no_authorization_header_is_sent() -> None:
+    transport = ScriptedTransport((200, []))
+    _client(transport).search_recordings("q")
+    assert "Authorization" not in transport.calls[0][2]
+
+
+def test_a_token_is_sent_as_an_authorization_header() -> None:
+    transport = ScriptedTransport((200, []))
+    _client(transport, token="tok-123").top_recordings(ARTIST)
+    assert transport.calls[0][2]["Authorization"] == "Token tok-123"
+
+
+def test_a_rejected_token_is_a_config_error() -> None:
+    with pytest.raises(ListenBrainzConfigError, match=TOKEN_ENV):
+        _client(ScriptedTransport((401, NEEDS_TOKEN)), token="bad").top_recordings(ARTIST)
+
+
+def test_from_env_reads_the_optional_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CONTACT_ENV, "me@example.org")
+    monkeypatch.setenv(TOKEN_ENV, "tok-123")
+    assert ListenBrainzClient.from_env().has_token
+    monkeypatch.delenv(TOKEN_ENV)
+    assert not ListenBrainzClient.from_env().has_token
 
 
 def test_from_env_requires_a_contact(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -48,6 +48,11 @@ from . import __version__
 LABS_URL = "https://labs.api.listenbrainz.org"
 API_URL = "https://api.listenbrainz.org"
 CONTACT_ENV = "BYP_CONTACT"
+# Optional ListenBrainz user token. Since 2026-12 some api.listenbrainz.org requests answer
+# HTTP 401 "you need to provide an Auth token" ("bad actors and AI scrapers"); with no token
+# such a request is skipped (ListenBrainzRequestFailed), with one it is sent as
+# ``Authorization: Token <token>``.
+TOKEN_ENV = "BYP_LISTENBRAINZ_TOKEN"
 # One algorithm for both: the longest-history variant the Labs pages list.
 SIMILARITY_ALGORITHM = (
     "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30"
@@ -115,8 +120,8 @@ class HttpResponse:
     headers: Mapping[str, str]
 
 
-# (url, JSON body or None for GET, User-Agent) -> response
-Transport = Callable[[str, bytes | None, str], HttpResponse]
+# (url, JSON body or None for GET, request headers) -> response
+Transport = Callable[[str, bytes | None, Mapping[str, str]], HttpResponse]
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,8 +132,10 @@ class RetryPolicy:
     max_retry_after_s: float = 300.0
 
 
-def _urllib_transport(url: str, body: bytes | None, user_agent: str) -> HttpResponse:
-    headers = {"User-Agent": user_agent}
+def _urllib_transport(
+    url: str, body: bytes | None, base_headers: Mapping[str, str]
+) -> HttpResponse:
+    headers = dict(base_headers)
     if body is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=body, headers=headers)
@@ -154,6 +161,7 @@ class ListenBrainzClient:
         self,
         contact: str,
         *,
+        token: str | None = None,
         transport: Transport = _urllib_transport,
         policy: RetryPolicy | None = None,
         min_interval_s: float = 1.1,
@@ -161,7 +169,9 @@ class ListenBrainzClient:
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[], float] = random.random,
     ) -> None:
-        self._user_agent = f"better-yt-playlist/{__version__} ({contact})"
+        self._headers = {"User-Agent": f"better-yt-playlist/{__version__} ({contact})"}
+        if token:
+            self._headers["Authorization"] = f"Token {token}"
         self._transport = transport
         self._policy = policy or RetryPolicy()
         self._min_interval_s = min_interval_s
@@ -178,7 +188,11 @@ class ListenBrainzClient:
                 f"no contact for the ListenBrainz User-Agent — export {CONTACT_ENV} "
                 "(an email or a URL; MetaBrainz asks for it)"
             )
-        return cls(contact)
+        return cls(contact, token=os.environ.get(TOKEN_ENV) or None)
+
+    @property
+    def has_token(self) -> bool:
+        return "Authorization" in self._headers
 
     def search_recordings(self, query: str) -> list[RecordingHit]:
         data = self._get(LABS_URL, "recording-search/json", query=query)
@@ -281,7 +295,7 @@ class ListenBrainzClient:
             self._pace()
             retry_after: float | None = None
             try:
-                resp = self._transport(url, body, self._user_agent)
+                resp = self._transport(url, body, self._headers)
             except OSError as exc:  # DNS failure, reset, timeout (URLError is an OSError)
                 failure = f"network error: {exc}"
             else:
@@ -290,6 +304,14 @@ class ListenBrainzClient:
                     return _decode(resp.body)
                 if resp.status == HTTPStatus.NOT_FOUND:
                     return None
+                if resp.status == HTTPStatus.UNAUTHORIZED:
+                    if self.has_token:
+                        raise ListenBrainzConfigError(
+                            f"{path}: ListenBrainz rejected the token in {TOKEN_ENV}"
+                        )
+                    raise ListenBrainzRequestFailed(
+                        f"{path} needs a ListenBrainz token (set {TOKEN_ENV}); skipped"
+                    )
                 if resp.status not in _RETRYABLE:
                     raise ListenBrainzError(
                         f"{path}: HTTP {resp.status}: {resp.body[:200].decode(errors='replace')}"
@@ -314,7 +336,7 @@ class ListenBrainzClient:
         """Whether a known-good query is answered: tells a bad request from an outage."""
         self._pace()
         try:
-            return self._transport(_HEALTH_URL, None, self._user_agent).status == HTTPStatus.OK
+            return self._transport(_HEALTH_URL, None, self._headers).status == HTTPStatus.OK
         except OSError:
             return False
 
