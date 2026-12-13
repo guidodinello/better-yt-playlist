@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   many for those songs
 
 ### Fixed
+- Last.fm answers every read call with error 33 ("Pro Required") since
+  2026-12-01. `byp match` and `byp warm` now log a warning and exit 0 instead of
+  failing `byp-sync.service` every night, and Last.fm's own message is kept in
+  every error (it was dropped, hiding the cause)
 - A failed yt-dlp search (error exit or timeout, e.g. YouTube throttling) is no
   longer cached as "not on YouTube" forever; it's skipped and retried later
 - `sync` no longer overwrites a video's stored title, channel and metadata with

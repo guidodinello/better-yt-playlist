@@ -7,8 +7,10 @@ package never touches raw JSON.
 
 Last.fm reports failures as ``{"error": <code>, "message": ...}`` — sometimes
 with HTTP 200, sometimes with a 4xx — so both the status and the body are
-classified. Codes (https://www.last.fm/api/errorcodes): an unknown track comes
-back as HTTP 200 ``{"error": 6, "message": "Track not found"}`` (observed
+classified. Since 2026-12-01 every read method answers HTTP 403, error 33
+("Pro Required") for a key without a Pro subscription; it is not retried and
+surfaces as :class:`LastfmUnavailable`. Other codes (https://www.last.fm/api/errorcodes):
+an unknown track comes back as HTTP 200 ``{"error": 6, "message": "Track not found"}`` (observed
 live), so 6/7 mean *not found* here; 29 is the rate limit; 8/11/16 are
 transient backend failures. The ToS gives no numeric rate limit, so calls are paced
 conservatively and back off on 29.
@@ -38,6 +40,7 @@ _TIMEOUT_S = 20.0
 _NOT_FOUND_CODES = frozenset({6, 7})
 _AUTH_CODES = frozenset({4, 10, 26})
 _RATE_LIMIT_CODE = 29
+_PRO_REQUIRED_CODE = 33
 _TRANSIENT_CODES = frozenset({8, 11, 16, _RATE_LIMIT_CODE})
 
 
@@ -47,6 +50,10 @@ class LastfmError(RuntimeError):
 
 class LastfmAuthError(LastfmError):
     """Missing, invalid or suspended API key."""
+
+
+class LastfmUnavailable(LastfmError):
+    """Last.fm refuses read calls for this key (error 33: Pro subscription required)."""
 
 
 class LastfmRateLimited(LastfmError):
@@ -270,7 +277,10 @@ class LastfmClient:
                 return None
             if code in _AUTH_CODES:
                 raise LastfmAuthError(f"Last.fm rejected the API key: {data.get('message')}")
-            failure = f"HTTP {resp.status}, error {code}"
+            message = data.get("message") if isinstance(data, dict) else None
+            if code == _PRO_REQUIRED_CODE:
+                raise LastfmUnavailable(f"{method}: {message}")
+            failure = f"HTTP {resp.status}, error {code}" + (f": {message}" if message else "")
             retryable = code in _TRANSIENT_CODES or resp.status >= HTTPStatus.INTERNAL_SERVER_ERROR
             if not retryable or attempt == self._policy.max_attempts:
                 break

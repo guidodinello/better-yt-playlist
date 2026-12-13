@@ -244,10 +244,13 @@ def main() -> int:
             raise SystemExit("no playlist — pass --playlist or set BYP_SONGS_PLAYLIST")
         if args.max_minutes <= 0:
             raise SystemExit("--max-minutes must be positive")
-        from .lastfm import LastfmError
+        from .lastfm import LastfmError, LastfmUnavailable
 
         try:
             _run_warm(args)
+        except LastfmUnavailable as exc:
+            # Nightly unit: an outage Last.fm imposes isn't a failure of this run.
+            logger.warning("Last.fm unavailable, skipping warm: %s", exc)
         except LastfmError as exc:
             raise SystemExit(f"Last.fm: {exc}") from exc
         return 0
@@ -255,10 +258,15 @@ def main() -> int:
     if args.command in ("match", "similar", "discover"):
         if not args.playlist:
             raise SystemExit("no playlist — pass --playlist or set BYP_SONGS_PLAYLIST")
-        from .lastfm import LastfmError
+        from .lastfm import LastfmError, LastfmUnavailable
 
         try:
             _run_song_command(args)
+        except LastfmUnavailable as exc:
+            if args.command != "match":
+                raise SystemExit(f"Last.fm: {exc}") from exc
+            # Nightly unit: keep the sync going; rows already stored are kept.
+            logger.warning("Last.fm unavailable, skipping match: %s", exc)
         except LastfmError as exc:
             raise SystemExit(f"Last.fm: {exc}") from exc
         return 0

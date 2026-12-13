@@ -15,6 +15,7 @@ from better_yt_playlist.lastfm import (
     LastfmClient,
     LastfmError,
     LastfmRateLimited,
+    LastfmUnavailable,
     RetryPolicy,
     parse_retry_after,
 )
@@ -178,7 +179,16 @@ def test_bad_key_raises_auth_error_without_retry(code: int) -> None:
 
 def test_other_client_error_fails_without_retry() -> None:
     transport = ScriptedTransport((400, {"error": 13, "message": "Invalid method signature"}))
-    with pytest.raises(LastfmError):
+    with pytest.raises(LastfmError, match="Invalid method signature"):
+        _client(transport).track_info("a", "b")
+    assert len(transport.urls) == 1
+
+
+def test_pro_required_raises_unavailable_without_retry() -> None:
+    transport = ScriptedTransport(
+        (403, {"error": 33, "message": "Pro Required - The owner of this API key must have Pro"})
+    )
+    with pytest.raises(LastfmUnavailable, match="Pro Required"):
         _client(transport).track_info("a", "b")
     assert len(transport.urls) == 1
 
