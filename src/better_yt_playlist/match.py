@@ -33,8 +33,12 @@ from enum import StrEnum
 
 from .db import connect
 from .lastfm import LastfmApi, LastfmClient, TrackInfo
+from .listenbrainz import MusicApi, RecordingHit
 from .titles import (
+    Agreement,
+    agreement,
     artist_candidates,
+    artists_agree,
     clean_title,
     norm,
     parse_title,
@@ -47,6 +51,10 @@ logger = logging.getLogger("byp")
 # Persist progress every N videos so an interrupted run keeps its work.
 _COMMIT_EVERY = 25
 MIN_LISTENERS = 1_000
+# ListenBrainz listen counts: the floor that best separated correct search hits from wrong
+# ones in the 2026-12 spike (median 863 vs 3.5 listens; keeps 73% of the correct, 26% of the
+# wrong). A match below it is flagged weak, not refused: names agreeing is what identifies it.
+WEAK_LISTENS = 46
 _SEARCH_LIMIT = 10
 
 
@@ -58,7 +66,8 @@ class MatchStatus(StrEnum):
 
 class MatchSource(StrEnum):
     PARSED = "parsed"
-    LASTFM_SEARCH = "lastfm_search"
+    LASTFM_SEARCH = "lastfm_search"  # legacy: rows matched before the move to ListenBrainz
+    LISTENBRAINZ_SEARCH = "listenbrainz_search"
     MANUAL = "manual"
     NONE = "none"
 
@@ -119,6 +128,125 @@ def identify(api: LastfmApi, title: str, channel_title: str | None) -> MatchResu
         if info is not None:
             return MatchResult(info, MatchSource.LASTFM_SEARCH)
     return weak or MatchResult(None, MatchSource.NONE)
+
+
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """A song identified on ListenBrainz/MusicBrainz.
+
+    ``recording_mbid`` is ``None`` when only the artist was identified (the artist
+    matches a hit but the track doesn't): enough for artist-level similarity.
+    ``weak``: the recording has few listens, or the artist-only match rests on a
+    parsed title.
+    """
+
+    artist: str
+    track: str
+    recording_mbid: str | None
+    artist_mbid: str | None
+    listens: int | None
+    weak: bool
+    source: MatchSource
+
+
+def identify_names(api: MusicApi, artist: str, track: str) -> Identity | None:
+    """Find the recording for names already trusted (stored in ``track_metadata``)."""
+    return _identify(api, f"{artist} {track}", [(artist, track)], [artist], track, trusted=True)
+
+
+def identify_title(api: MusicApi, title: str, channel_title: str | None) -> Identity | None:
+    """Find the recording a video is: parsed title first, then a free-text search.
+
+    Both orders of the parsed title are tried against the hits of one search, so a
+    reversed ``Track - Artist`` title costs no extra call. The free-text fallback
+    keeps the old guards: every word of the hit's track must be in the title (search
+    otherwise returns a popular *different* song, ``"The Vamp Is Back"`` →
+    ``"The Bitch Is Back"``) and it needs :data:`WEAK_LISTENS`.
+    """
+    artist_only: Identity | None = None
+    parsed = parse_title(title, channel_title)
+    if parsed is not None:
+        artist, track = parsed
+        pairs = [
+            (a, t)
+            for first, second in [(artist, track), (track, artist)]
+            for a in artist_candidates(first)
+            for t in track_candidates(second)
+        ]
+        found = _identify(
+            api, f"{artist} {track}", pairs, artist_candidates(artist), track, trusted=False
+        )
+        if found is not None and found.recording_mbid is not None:
+            return found
+        artist_only = found
+
+    hits = api.search_recordings(clean_title(title))
+    listens = api.listens([h.recording_mbid for h in hits])
+    popular = [
+        h
+        for h in hits
+        if listens.get(h.recording_mbid, 0) >= WEAK_LISTENS
+        and words_within(norm("", h.track)[1], title)
+    ]
+    if popular:
+        best = max(popular, key=lambda h: listens[h.recording_mbid])
+        return Identity(
+            best.artist,
+            best.track,
+            best.recording_mbid,
+            api.artist_mbid(best.recording_mbid),
+            listens[best.recording_mbid],
+            False,
+            MatchSource.LISTENBRAINZ_SEARCH,
+        )
+    return artist_only
+
+
+def _identify(
+    api: MusicApi,
+    query: str,
+    pairs: list[tuple[str, str]],
+    artists: list[str],
+    track: str,
+    *,
+    trusted: bool,
+) -> Identity | None:
+    """Pick the hit of ``query`` that names one of ``pairs``; else just the artist.
+
+    The best agreement wins (exact over loose), then the most listens: ListenBrainz
+    has several recordings of one song and only the popular one has similarity data.
+    """
+    hits = api.search_recordings(query)
+    if not hits:
+        return None
+    listens = api.listens([h.recording_mbid for h in hits])
+
+    def count(hit: RecordingHit) -> int:
+        return listens.get(hit.recording_mbid, 0)
+
+    def level(hit: RecordingHit) -> Agreement:
+        return max(agreement(a, t, hit.artist, hit.track) for a, t in pairs)
+
+    best_level = max(level(h) for h in hits)
+    if best_level > Agreement.NONE:
+        best = max((h for h in hits if level(h) == best_level), key=count)
+        return Identity(
+            best.artist,
+            best.track,
+            best.recording_mbid,
+            api.artist_mbid(best.recording_mbid),
+            count(best),
+            count(best) < WEAK_LISTENS,
+            MatchSource.PARSED,
+        )
+    same_artist = [h for h in hits if any(artists_agree(a, h.artist) for a in artists)]
+    if not same_artist:
+        return None
+    top = max(same_artist, key=count)
+    artist_mbid = api.artist_mbid(top.recording_mbid)
+    if artist_mbid is None:
+        return None
+    return Identity(top.artist, track, None, artist_mbid, None, not trusted, MatchSource.PARSED)
 
 
 def _is_established(info: TrackInfo) -> bool:

@@ -5,12 +5,23 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from support.fakes import FakeLastfm
+from support.fakes import FakeLastfm, FakeMusicApi
 from support.playlist import PLAYLIST, seed_playlist
 
 from better_yt_playlist import db
 from better_yt_playlist.lastfm import LastfmError, TrackInfo
-from better_yt_playlist.match import identify, match_playlist, set_manual
+from better_yt_playlist.listenbrainz import ListenBrainzUnavailable, RecordingHit
+from better_yt_playlist.match import (
+    WEAK_LISTENS,
+    Identity,
+    MatchSource,
+    identify,
+    identify_names,
+    identify_title,
+    match_playlist,
+    set_manual,
+)
+from better_yt_playlist.titles import clean_title
 
 
 @pytest.fixture
@@ -150,3 +161,168 @@ def test_dead_and_removed_videos_are_skipped(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE playlist_items SET removed_at = 'x' WHERE video_id = 'gone'")
     stats = match_playlist(PLAYLIST, conn=conn, api=FakeLastfm())
     assert (stats.matched, stats.not_found) == (0, 0)
+
+
+# --- ListenBrainz identification ------------------------------------------------
+
+NIGHT = RecordingHit("m-night", "Aria Vega", "Night Drive")
+ARTIST_MBID = "a-aria"
+
+
+def _api(*hits: RecordingHit, listens: dict[str, int] | None = None) -> FakeMusicApi:
+    return FakeMusicApi(
+        hits={"Aria Vega Night Drive": list(hits)},
+        listen_counts=listens or {h.recording_mbid: 5000 for h in hits},
+        artist_mbids={h.recording_mbid: ARTIST_MBID for h in hits},
+    )
+
+
+def test_names_exact_hit_is_identified_with_its_artist_and_listens() -> None:
+    got = identify_names(_api(NIGHT), "Aria Vega", "Night Drive")
+    assert got == Identity(
+        "Aria Vega", "Night Drive", "m-night", ARTIST_MBID, 5000, False, MatchSource.PARSED
+    )
+
+
+def test_names_query_is_artist_then_track() -> None:
+    api = _api(NIGHT)
+    identify_names(api, "Aria Vega", "Night Drive")
+    assert api.queries == ["Aria Vega Night Drive"]
+
+
+def test_accepts_artist_credit_with_extra_name() -> None:
+    hit = RecordingHit("m1", "Aria Vega & Noor", "Night Drive")
+    got = identify_names(_api(hit), "Aria Vega", "Night Drive")
+    assert got is not None and got.recording_mbid == "m1"
+
+
+def test_accepts_track_token_equal_variant() -> None:
+    api = FakeMusicApi(
+        hits={"Noor Dancing in the Dark": [RecordingHit("m1", "Noor", "Dancing in Dark")]},
+        listen_counts={"m1": 900},
+        artist_mbids={"m1": "a1"},
+    )
+    got = identify_names(api, "Noor", "Dancing in the Dark")
+    assert got is not None and got.recording_mbid == "m1"
+
+
+def test_prefers_exact_over_loose_even_if_less_popular() -> None:
+    loose = RecordingHit("loose", "Aria Vega & Noor", "Night Drive")
+    exact = RecordingHit("exact", "Aria Vega", "Night Drive")
+    got = identify_names(
+        _api(loose, exact, listens={"loose": 90_000, "exact": 100}), "Aria Vega", "Night Drive"
+    )
+    assert got is not None and got.recording_mbid == "exact"
+
+
+def test_picks_the_most_listened_duplicate_not_the_first() -> None:
+    dupes = [RecordingHit(f"d{i}", "Aria Vega", "Night Drive") for i in range(3)]
+    got = identify_names(
+        _api(*dupes, listens={"d0": 0, "d1": 3, "d2": 40_000}), "Aria Vega", "Night Drive"
+    )
+    assert got is not None and (got.recording_mbid, got.listens, got.weak) == ("d2", 40_000, False)
+
+
+def test_a_match_below_the_floor_is_weak() -> None:
+    got = identify_names(
+        _api(NIGHT, listens={"m-night": WEAK_LISTENS - 1}), "Aria Vega", "Night Drive"
+    )
+    assert got is not None and got.weak
+
+
+def test_same_artist_other_track_yields_only_the_artist() -> None:
+    other = RecordingHit("m-other", "Aria Vega", "Day Drive")
+    got = identify_names(_api(other), "Aria Vega", "Night Drive")
+    assert got == Identity(
+        "Aria Vega", "Night Drive", None, ARTIST_MBID, None, False, MatchSource.PARSED
+    )
+
+
+def test_artist_only_uses_the_most_listened_artist_hit() -> None:
+    a = RecordingHit("m-a", "Aria Vega", "Day Drive")
+    b = RecordingHit("m-b", "Aria Vega", "Noon Drive")
+    api = FakeMusicApi(
+        hits={"Aria Vega Night Drive": [a, b]},
+        listen_counts={"m-a": 1, "m-b": 500},
+        artist_mbids={"m-a": "wrong", "m-b": ARTIST_MBID},
+    )
+    got = identify_names(api, "Aria Vega", "Night Drive")
+    assert got is not None and got.artist_mbid == ARTIST_MBID
+
+
+def test_title_artist_only_result_is_weak() -> None:
+    hit = RecordingHit("m-other", "Aria Vega", "Day Drive")
+    api = FakeMusicApi(
+        hits={"Aria Vega Unreleased Thing": [hit]},
+        listen_counts={"m-other": 5000},
+        artist_mbids={"m-other": ARTIST_MBID},
+    )
+    got = identify_title(api, "Aria Vega - Unreleased Thing", None)
+    assert got is not None and (got.recording_mbid, got.artist_mbid, got.weak) == (
+        None,
+        ARTIST_MBID,
+        True,
+    )
+
+
+def test_nothing_agreeing_is_none() -> None:
+    assert identify_names(_api(), "Aria Vega", "Night Drive") is None
+    stranger = RecordingHit("m-x", "Somebody Else", "Other Song")
+    assert identify_names(_api(stranger), "Aria Vega", "Night Drive") is None
+
+
+def test_unavailable_propagates() -> None:
+    api = _api(NIGHT)
+    api.unavailable = True
+    with pytest.raises(ListenBrainzUnavailable):
+        identify_names(api, "Aria Vega", "Night Drive")
+
+
+def test_title_parsed_path() -> None:
+    api = _api(NIGHT)
+    got = identify_title(api, "Aria Vega - Night Drive (Official Video)", "AriaVEVO")
+    assert got is not None and got.recording_mbid == "m-night"
+
+
+def test_title_with_reversed_order_is_found() -> None:
+    api = FakeMusicApi(
+        hits={"Night Drive Aria Vega": [NIGHT]},
+        listen_counts={"m-night": 5000},
+        artist_mbids={"m-night": ARTIST_MBID},
+    )
+    got = identify_title(api, "Night Drive - Aria Vega", None)
+    assert got is not None and got.recording_mbid == "m-night"
+
+
+def test_title_free_text_fallback_finds_a_popular_hit() -> None:
+    title = "freshbeats group — ARIA! Night Drive"
+    hit = RecordingHit("m-aria", "ARIA!", "Night Drive")
+    api = FakeMusicApi(
+        hits={clean_title(title): [hit]},
+        listen_counts={"m-aria": 35_000},
+        artist_mbids={"m-aria": "a"},
+    )
+    got = identify_title(api, title, None)
+    assert got is not None and got.recording_mbid == "m-aria"
+
+
+def test_title_free_text_guard_rejects_a_different_popular_song() -> None:
+    title = "Some Words - The Vamp Is Back"
+    hit = RecordingHit("m-b", "Other Band", "The Bitch Is Back")
+    api = FakeMusicApi(
+        hits={"Some Words The Vamp Is Back": [hit], clean_title(title): [hit]},
+        listen_counts={"m-b": 900_000},
+        artist_mbids={"m-b": "a"},
+    )
+    assert identify_title(api, title, None) is None
+
+
+def test_title_free_text_hit_below_the_floor_is_ignored() -> None:
+    title = "freshbeats group — ARIA! Night Drive"
+    hit = RecordingHit("m-aria", "ARIA!", "Night Drive")
+    api = FakeMusicApi(
+        hits={clean_title(title): [hit]},
+        listen_counts={"m-aria": WEAK_LISTENS - 1},
+        artist_mbids={"m-aria": "a"},
+    )
+    assert identify_title(api, title, None) is None

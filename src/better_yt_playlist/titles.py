@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from enum import IntEnum
 
 # A bracketed chunk is noise if it mentions any of these (case-insensitive).
 _NOISE_WORDS = (
@@ -174,3 +175,41 @@ def _norm_part(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     no_marks = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(re.sub(r"[^\w]+", " ", no_marks).split())
+
+
+class Agreement(IntEnum):
+    """How well two (artist, track) names agree; ordered so ``max`` picks the best."""
+
+    NONE = 0
+    LOOSE = 1  # same words, not the same key
+    EXACT = 2  # same :func:`norm` key
+
+
+# Words that don't tell two names apart ("Dua Lipa & Tame Impala" vs "Dua Lipa").
+_STOPWORDS = frozenset({"the", "and", "feat", "ft", "featuring", "x", "with", "y", "vs"})
+
+
+def _tokens(text: str) -> frozenset[str]:
+    return frozenset(_norm_part(text).split()) - _STOPWORDS
+
+
+def artists_agree(a: str, b: str) -> bool:
+    """Whether one artist credit's words contain the other's (an extra credited name is fine)."""
+    ta, tb = _tokens(_clean_artist(a)), _tokens(_clean_artist(b))
+    return bool(ta and tb and (ta <= tb or tb <= ta))
+
+
+def agreement(artist: str, track: str, other_artist: str, other_track: str) -> Agreement:
+    """Whether two (artist, track) pairs name the same song.
+
+    ``EXACT`` when the :func:`norm` keys match. ``LOOSE`` when the artist credits
+    contain one another's words and the tracks have the same words: this catches
+    an extra credited name ("A" vs "A & B") and small wording differences, but
+    never a different track, so the same artist's other songs stay apart.
+    """
+    if norm(artist, track) == norm(other_artist, other_track):
+        return Agreement.EXACT
+    track_words, other_words = _tokens(_norm_track(track)), _tokens(_norm_track(other_track))
+    if track_words and track_words == other_words and artists_agree(artist, other_artist):
+        return Agreement.LOOSE
+    return Agreement.NONE
