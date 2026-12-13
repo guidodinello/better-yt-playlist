@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them in for songs matched before. Results are cached for 30 days, an empty
   answer for 3. Coverage is lower than Last.fm's was (see `docs/ROADMAP.md`).
   A ListenBrainz outage makes `match` and `warm` log a warning and exit 0
+- Removed the Last.fm client and `BYP_LASTFM_API_KEY`. The old Last.fm cache
+  tables and `lastfm_url`/`mbid` columns stay in the database, unread
 - Run `byp match --resolve` once after upgrading, before `byp serve` or
   `byp warm` need the new ids
 

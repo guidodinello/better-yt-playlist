@@ -1,21 +1,20 @@
 """``similar`` (songs in the playlist like a seed) and ``discover`` (songs outside it).
 
-Both start from Last.fm ``track.getSimilar`` for the seed's matched
-(artist, track), cached for :data:`CACHE_TTL`. ``similar`` keeps the results
-that are already in the playlist; ``discover`` keeps the rest and finds each
-on YouTube with a yt-dlp search (zero API quota), cached in
-``youtube_lookups``. Names are compared through :func:`.titles.norm` so
-``"Song (Remastered)"`` and ``"song"`` meet.
+Both start from ListenBrainz's similar recordings for the seed's recording MBID
+(stored in ``track_metadata``), cached for :data:`CACHE_TTL` (an empty answer for
+:data:`EMPTY_TTL`). ``similar`` keeps the results that are already in the playlist;
+``discover`` keeps the rest and finds each on YouTube with a yt-dlp search (zero API
+quota), cached in ``youtube_lookups``. Names are compared through :func:`.titles.norm`
+so ``"Song (Remastered)"`` and ``"song"`` meet.
 
-Last.fm has no track-level similarity for many less-known songs (even ones
-with tens of thousands of listeners), so when the track-level results come up
-short of ``limit`` both commands fill the rest from **artist** similarity
-(``artist.getSimilar``, starting with the seed's own artist): ``similar``
-with playlist songs by those artists, ``discover`` with each artist's top
-track (``artist.getTopTracks``) — up to three from the seed's own artist.
-Those rows carry ``basis = "artist"``. An
-artist name shared by several acts (e.g. "A.M.") makes this fallback
-unreliable — Last.fm merges them into one profile.
+Many less-known songs have no track-level similarity (even ones with tens of thousands
+of listens), so when the track-level results come up short of ``limit`` both commands
+fill the rest from **artist** similarity (similar artists by artist MBID, starting with
+the seed's own artist): ``similar`` with playlist songs by those artists, ``discover``
+with each artist's top recordings, up to three from the seed's own artist. Those rows
+carry ``basis = "artist"``. A seed with no recording MBID goes straight to this fallback;
+one with no MBIDs has only its own artist. An artist name shared by several acts makes the
+fallback unreliable, though keying by MBID helps.
 
 ``discover`` runs its yt-dlp searches in parallel, in batches no bigger than
 the number of songs still missing, so it never searches more than a one-by-one
@@ -23,10 +22,9 @@ run would. Only the searches leave the main thread; the connection doesn't.
 A search that *fails* (yt-dlp error or timeout, e.g. YouTube throttling) is
 skipped and never cached, unlike one that finds nothing, so it's retried later.
 
-While Last.fm refuses reads (:class:`.lastfm.LastfmUnavailable`, error 33) a
-cached result is served however old, so the page keeps working on what was
-fetched before; its ``fetched_at`` is left alone so a working source refreshes
-it. A seed or artist never fetched still raises.
+While ListenBrainz is down (:class:`.listenbrainz.ListenBrainzUnavailable`) a cached
+result is served however old, so the page keeps working on what was fetched before. A seed
+or artist never fetched still raises. An error is never cached.
 
 ``discover(new_artists=True)`` also drops songs by any artist the playlist
 already has, the seed's own included: new songs *and* new names.
@@ -54,13 +52,9 @@ from .titles import artist_candidates, norm
 logger = logging.getLogger("byp")
 
 CACHE_TTL = timedelta(days=30)
-# A successful but empty answer is kept for less: the Pi's Last.fm cache went stale
+# A successful but empty answer is kept for less: the Pi's old Last.fm cache went stale
 # because empties (some of them false) were cached for the full CACHE_TTL.
 EMPTY_TTL = timedelta(days=3)
-# How many similar tracks to ask Last.fm for. Only a slice survives the
-# playlist filter in `similar`, so ask wide.
-_SIMILAR_FETCH_LIMIT = 250
-_SIMILAR_ARTISTS_LIMIT = 50
 _TOP_TRACKS_LIMIT = 5
 # `discover`'s artist fill: more of the seed's own artist than of any related one.
 _SEED_ARTIST_TRACKS = 3
