@@ -5,11 +5,10 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from support.fakes import FakeLastfm, FakeResolver
-from support.playlist import PLAYLIST, seed_playlist
+from support.fakes import FakeResolver, art_mbid, music, rec_mbid
+from support.playlist import PLAYLIST, give_mbids, seed_playlist
 
 from better_yt_playlist import db
-from better_yt_playlist.lastfm import SimilarTrack
 from better_yt_playlist.match import set_manual
 from better_yt_playlist.play import (
     FILL_NEW_MAX,
@@ -22,7 +21,6 @@ from better_yt_playlist.play import (
     watch_url,
 )
 from better_yt_playlist.similar import Basis, Recommendation, Seed, YoutubeHit, songs_by_artist
-from better_yt_playlist.titles import norm
 
 
 def _e(video_id: str, reason: Reason = Reason.TRACK) -> QueueEntry:
@@ -123,6 +121,7 @@ def conn(tmp_path, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Connection:
         ("vLost", "Tame Impala", "Lost in Yesterday"),
     ]:
         set_manual(conn, vid, artist, track)
+        give_mbids(conn, vid, artist, track)
     return conn
 
 
@@ -144,17 +143,23 @@ def test_songs_by_artist_unknown_artist(conn: sqlite3.Connection) -> None:
 # Hello's similar songs: two in the playlist, then many that aren't.
 _OUTSIDE = [f"Band {i}" for i in range(2 * FILL_NEW_MAX)]
 _HELLO_SIMILAR = [
-    SimilarTrack("Tame Impala", "Loser", 0.9, None, None),
-    SimilarTrack("Tame Impala", "Lost in Yesterday", 0.8, None, None),
-    *(SimilarTrack(n, "Song", 0.5, None, None) for n in _OUTSIDE),
+    ("Tame Impala", "Loser", 0.9),
+    ("Tame Impala", "Lost in Yesterday", 0.8),
+    *((n, "Song", 0.5) for n in _OUTSIDE),
 ]
-_HELLO = Seed("vHello", "Adele - Hello", "Adele", "Hello")
+_HELLO = Seed(
+    "vHello", "Adele - Hello", "Adele", "Hello", rec_mbid("Adele", "Hello"), art_mbid("Adele")
+)
 
 
 def _hello_queue(
-    similar: list[SimilarTrack], *, limit: int, new: int, resolver: FakeResolver | None = None
+    similar: list[tuple[str, str, float]],
+    *,
+    limit: int,
+    new: int,
+    resolver: FakeResolver | None = None,
 ) -> list[QueueEntry]:
-    api = FakeLastfm(similar={norm("Adele", "Hello"): similar})
+    api = music(similar={("Adele", "Hello"): similar})
     resolver = resolver or FakeResolver()
     resolver.hits = {f"{n} - Song": YoutubeHit(f"v{n}", "t", "c") for n in _OUTSIDE}
     with db.connect() as conn:

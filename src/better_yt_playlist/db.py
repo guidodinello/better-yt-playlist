@@ -102,6 +102,24 @@ CREATE TABLE IF NOT EXISTS similar_tracks (
     PRIMARY KEY (seed_artist, seed_track, artist, track)
 );
 
+-- ListenBrainz similarity cache, keyed by the seed's recording MBID so duplicate
+-- uploads share it. similar_recording_fetches records when a seed was fetched;
+-- empty marks a successful answer with no results (kept for a shorter time).
+CREATE TABLE IF NOT EXISTS similar_recording_fetches (
+    seed_mbid  TEXT PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    empty      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS similar_recordings (
+    seed_mbid      TEXT NOT NULL,
+    recording_mbid TEXT NOT NULL,
+    artist         TEXT NOT NULL,
+    track          TEXT NOT NULL,
+    score          REAL NOT NULL,
+    PRIMARY KEY (seed_mbid, recording_mbid)
+);
+
 -- Artist-level Last.fm results (kind: similar | top_tracks) — the fallback
 -- when a song has no track-level similarity. payload is a JSON list.
 CREATE TABLE IF NOT EXISTS artist_cache (

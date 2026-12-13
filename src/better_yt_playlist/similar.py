@@ -46,14 +46,17 @@ from enum import StrEnum
 from itertools import islice
 from typing import Protocol, runtime_checkable
 
-from .lastfm import LastfmApi, LastfmUnavailable, SimilarArtist, SimilarTrack, TrackInfo
-from .match import MatchStatus, identify, store_result
+from .listenbrainz import ListenBrainzUnavailable, MusicApi, SimilarRecording
+from .match import MatchStatus, identify_title, store_identity
 from .search import rank
 from .titles import artist_candidates, norm
 
 logger = logging.getLogger("byp")
 
 CACHE_TTL = timedelta(days=30)
+# A successful but empty answer is kept for less: the Pi's Last.fm cache went stale
+# because empties (some of them false) were cached for the full CACHE_TTL.
+EMPTY_TTL = timedelta(days=3)
 # How many similar tracks to ask Last.fm for. Only a slice survives the
 # playlist filter in `similar`, so ask wide.
 _SIMILAR_FETCH_LIMIT = 250
@@ -84,11 +87,13 @@ class Seed:
     title: str
     artist: str
     track: str
+    recording_mbid: str | None = None  # None: not identified at recording level
+    artist_mbid: str | None = None
 
 
 class Basis(StrEnum):
-    TRACK = "track"  # Last.fm track.getSimilar
-    ARTIST = "artist"  # fallback: artist.getSimilar (+ artist.getTopTracks)
+    TRACK = "track"  # ListenBrainz similar recordings
+    ARTIST = "artist"  # fallback: similar artists (+ their top recordings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,10 +101,31 @@ class Recommendation:
     artist: str
     track: str
     match: float
-    lastfm_url: str | None
+    url: str | None  # MusicBrainz page of the recording
     video_id: str | None
     title: str | None
     basis: Basis = Basis.TRACK
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A song ListenBrainz suggests: similar to the seed, or an artist's top recording."""
+
+    artist: str
+    track: str
+    match: float = 0.0
+    url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Related:
+    name: str
+    artist_mbid: str | None
+    match: float
+
+
+def _recording_url(mbid: str) -> str:
+    return f"https://musicbrainz.org/recording/{mbid}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +179,7 @@ def _ts(now: datetime) -> str:
     return now.strftime(_TS_FORMAT)
 
 
-def resolve_seed(conn: sqlite3.Connection, playlist_id: str, query: str, *, api: LastfmApi) -> Seed:
+def resolve_seed(conn: sqlite3.Connection, playlist_id: str, query: str, *, api: MusicApi) -> Seed:
     """Pick the one playlist song ``query`` names (video id or title/artist/track text).
 
     A seed with no ``track_metadata`` yet is matched on the spot.
@@ -161,7 +187,7 @@ def resolve_seed(conn: sqlite3.Connection, playlist_id: str, query: str, *, api:
     rows = conn.execute(
         """
         SELECT p.video_id, MIN(p.title) AS title, MIN(p.channel_title) AS channel_title,
-               m.artist, m.track, m.status
+               m.artist, m.track, m.status, m.recording_mbid, m.artist_mbid
         FROM playlist_items p
         LEFT JOIN track_metadata m ON m.video_id = p.video_id
         WHERE p.playlist_id = ? AND p.removed_at IS NULL
@@ -192,17 +218,31 @@ def resolve_seed(conn: sqlite3.Connection, playlist_id: str, query: str, *, api:
 
     row = rows[0]
     if row["status"] in _IDENTIFIED:
-        return Seed(row["video_id"], row["title"] or "", row["artist"], row["track"])
+        return Seed(
+            row["video_id"],
+            row["title"] or "",
+            row["artist"],
+            row["track"],
+            row["recording_mbid"],
+            row["artist_mbid"],
+        )
 
-    result = identify(api, row["title"] or "", row["channel_title"])
-    store_result(conn, row["video_id"], result)
-    conn.commit()
-    if result.info is None:
+    identity = identify_title(api, row["title"] or "", row["channel_title"])
+    if identity is None:
         raise SeedError(
-            f"Last.fm doesn't know {row['title']!r} — set it by hand: "
+            f"ListenBrainz doesn't know {row['title']!r} — set it by hand: "
             f'byp match --set {row["video_id"]} "Artist" "Track"'
         )
-    return Seed(row["video_id"], row["title"] or "", result.info.artist, result.info.track)
+    store_identity(conn, row["video_id"], identity)
+    conn.commit()
+    return Seed(
+        row["video_id"],
+        row["title"] or "",
+        identity.artist,
+        identity.track,
+        identity.recording_mbid,
+        identity.artist_mbid,
+    )
 
 
 def _seed_text(row: sqlite3.Row) -> str:
@@ -211,47 +251,66 @@ def _seed_text(row: sqlite3.Row) -> str:
 
 
 def similar_for(
-    conn: sqlite3.Connection, seed: Seed, *, api: LastfmApi, now: datetime | None = None
-) -> list[SimilarTrack]:
-    """Last.fm's similar tracks for ``seed``, from cache when fresher than CACHE_TTL."""
-    now = now or datetime.now(UTC)
-    key = norm(seed.artist, seed.track)
-    fetched = conn.execute(
-        "SELECT fetched_at FROM similar_fetches WHERE seed_artist = ? AND seed_track = ?", key
-    ).fetchone()
-    if fetched is not None and fetched["fetched_at"] >= _ts(now - CACHE_TTL):
-        return _cached_similar(conn, key)
+    conn: sqlite3.Connection, seed: Seed, *, api: MusicApi, now: datetime | None = None
+) -> list[Candidate]:
+    """Songs ListenBrainz rates similar to ``seed``; none without a recording MBID."""
+    if seed.recording_mbid is None:
+        return []
+    return [
+        Candidate(r.artist, r.track, r.score, _recording_url(r.recording_mbid))
+        for r in similar_recordings_for(conn, seed.recording_mbid, api=api, now=now)
+    ]
 
+
+def similar_recordings_for(
+    conn: sqlite3.Connection, seed_mbid: str, *, api: MusicApi, now: datetime | None = None
+) -> list[SimilarRecording]:
+    """ListenBrainz's similar recordings for a recording MBID, scores scaled so the top is 1.0.
+
+    Cached by MBID: results for CACHE_TTL, an empty answer for EMPTY_TTL. An error is never
+    cached; if the service is down a stale cache is served, however old.
+    """
+    now = now or datetime.now(UTC)
+    fetched = conn.execute(
+        "SELECT fetched_at, empty FROM similar_recording_fetches WHERE seed_mbid = ?", (seed_mbid,)
+    ).fetchone()
+    if fetched is not None:
+        ttl = EMPTY_TTL if fetched["empty"] else CACHE_TTL
+        if fetched["fetched_at"] >= _ts(now - ttl):
+            return _cached_recordings(conn, seed_mbid)
     try:
-        tracks = api.similar_tracks(seed.artist, seed.track, limit=_SIMILAR_FETCH_LIMIT)
-    except LastfmUnavailable as exc:
+        found = api.similar_recordings(seed_mbid)
+    except ListenBrainzUnavailable as exc:
         if fetched is None:
             raise
-        logger.info("Last.fm unavailable, using the stale cache for %s - %s: %s", *key, exc)
-        return _cached_similar(conn, key)
-    conn.execute("DELETE FROM similar_tracks WHERE seed_artist = ? AND seed_track = ?", key)
+        logger.info("ListenBrainz unavailable, using the stale cache for %s: %s", seed_mbid, exc)
+        return _cached_recordings(conn, seed_mbid)
+    top = max((r.score for r in found), default=0.0)
+    scaled = [
+        SimilarRecording(r.recording_mbid, r.artist, r.track, r.score / top if top > 0 else 0.0)
+        for r in found
+    ]
+    conn.execute("DELETE FROM similar_recordings WHERE seed_mbid = ?", (seed_mbid,))
     conn.executemany(
-        "INSERT OR IGNORE INTO similar_tracks "
-        "(seed_artist, seed_track, artist, track, match, mbid, lastfm_url) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [(*key, t.artist, t.track, t.match, t.mbid, t.url) for t in tracks],
+        "INSERT OR IGNORE INTO similar_recordings "
+        "(seed_mbid, recording_mbid, artist, track, score) VALUES (?, ?, ?, ?, ?)",
+        [(seed_mbid, r.recording_mbid, r.artist, r.track, r.score) for r in scaled],
     )
     conn.execute(
-        "INSERT INTO similar_fetches (seed_artist, seed_track, fetched_at) VALUES (?, ?, ?) "
-        "ON CONFLICT DO UPDATE SET fetched_at = excluded.fetched_at",
-        (*key, _ts(now)),
+        "INSERT INTO similar_recording_fetches (seed_mbid, fetched_at, empty) VALUES (?, ?, ?) "
+        "ON CONFLICT DO UPDATE SET fetched_at = excluded.fetched_at, empty = excluded.empty",
+        (seed_mbid, _ts(now), int(not scaled)),
     )
     conn.commit()
-    return tracks
+    return scaled
 
 
-def _cached_similar(conn: sqlite3.Connection, key: tuple[str, str]) -> list[SimilarTrack]:
+def _cached_recordings(conn: sqlite3.Connection, seed_mbid: str) -> list[SimilarRecording]:
     return [
-        SimilarTrack(r["artist"], r["track"], r["match"], r["mbid"], r["lastfm_url"])
+        SimilarRecording(r["recording_mbid"], r["artist"], r["track"], r["score"])
         for r in conn.execute(
-            "SELECT * FROM similar_tracks WHERE seed_artist = ? AND seed_track = ? "
-            "ORDER BY match DESC",
-            key,
+            "SELECT * FROM similar_recordings WHERE seed_mbid = ? ORDER BY score DESC",
+            (seed_mbid,),
         )
     ]
 
@@ -263,67 +322,87 @@ def _artist_key(name: str) -> str:
 def _cached_artist_call(
     conn: sqlite3.Connection,
     kind: str,
-    artist: str,
+    artist_mbid: str,
     now: datetime,
     fetch: Callable[[], list[dict[str, object]]],
 ) -> list[dict[str, object]]:
-    """``fetch()`` once per (kind, artist) per CACHE_TTL; rows stored as JSON."""
-    key = _artist_key(artist)
+    """``fetch()`` once per (kind, artist MBID) per TTL; rows stored as JSON.
+
+    An empty answer is kept for EMPTY_TTL, not CACHE_TTL. An error is never cached; when
+    the service is down a stale entry is served, however old.
+    """
     row = conn.execute(
-        "SELECT fetched_at, payload FROM artist_cache WHERE kind = ? AND artist = ?", (kind, key)
+        "SELECT fetched_at, payload FROM artist_cache WHERE kind = ? AND artist = ?",
+        (kind, artist_mbid),
     ).fetchone()
-    if row is not None and row["fetched_at"] >= _ts(now - CACHE_TTL):
-        return json.loads(row["payload"])
+    if row is not None:
+        ttl = EMPTY_TTL if row["payload"] == "[]" else CACHE_TTL
+        if row["fetched_at"] >= _ts(now - ttl):
+            return json.loads(row["payload"])
     try:
         payload = fetch()
-    except LastfmUnavailable as exc:
+    except ListenBrainzUnavailable as exc:
         if row is None:
             raise
-        logger.info("Last.fm unavailable, using the stale %s cache for %s: %s", kind, key, exc)
+        logger.info(
+            "ListenBrainz unavailable, using the stale %s cache for %s: %s", kind, artist_mbid, exc
+        )
         return json.loads(row["payload"])
     conn.execute(
         "INSERT OR REPLACE INTO artist_cache (kind, artist, fetched_at, payload) "
         "VALUES (?, ?, ?, ?)",
-        (kind, key, _ts(now), json.dumps(payload, ensure_ascii=False)),
+        (kind, artist_mbid, _ts(now), json.dumps(payload, ensure_ascii=False)),
     )
     conn.commit()
     return payload
 
 
 def _related_artists(
-    conn: sqlite3.Connection, seed: Seed, *, api: LastfmApi, now: datetime
-) -> list[SimilarArtist]:
-    """The seed's own artist (match 1.0), then Last.fm's similar artists."""
+    conn: sqlite3.Connection, seed: Seed, *, api: MusicApi, now: datetime
+) -> list[_Related]:
+    """The seed's own artist (match 1.0), then ListenBrainz's similar artists.
+
+    A seed whose artist has no MBID has only its own artist.
+    """
+    own = _Related(seed.artist, seed.artist_mbid, 1.0)
+    if seed.artist_mbid is None:
+        return [own]
+    mbid = seed.artist_mbid
     rows = _cached_artist_call(
         conn,
-        "similar",
-        seed.artist,
+        "lb_similar",
+        mbid,
         now,
         lambda: [
-            {"name": a.name, "match": a.match}
-            for a in api.similar_artists(seed.artist, limit=_SIMILAR_ARTISTS_LIMIT)
+            {"mbid": a.artist_mbid, "name": a.name, "score": a.score}
+            for a in api.similar_artists(mbid)
         ],
     )
-    return [SimilarArtist(seed.artist, 1.0)] + [
-        SimilarArtist(str(r["name"]), float(str(r["match"]))) for r in rows
+    top = max((float(str(r["score"])) for r in rows), default=0.0)
+    return [own] + [
+        _Related(str(r["name"]), str(r["mbid"]), float(str(r["score"])) / top if top > 0 else 0.0)
+        for r in rows
     ]
 
 
 def _top_tracks(
-    conn: sqlite3.Connection, artist: str, *, api: LastfmApi, now: datetime
-) -> list[TrackInfo]:
+    conn: sqlite3.Connection, artist: _Related, *, api: MusicApi, now: datetime
+) -> list[Candidate]:
+    mbid = artist.artist_mbid
+    if mbid is None:
+        return []
     rows = _cached_artist_call(
         conn,
-        "top_tracks",
-        artist,
+        "lb_top",
+        mbid,
         now,
         lambda: [
-            {"artist": t.artist, "track": t.track, "url": t.url}
-            for t in api.top_tracks(artist, limit=_TOP_TRACKS_LIMIT)
+            {"artist": t.artist, "track": t.track, "mbid": t.recording_mbid}
+            for t in api.top_recordings(mbid)[:_TOP_TRACKS_LIMIT]
         ],
     )
     return [
-        TrackInfo(str(r["artist"]), str(r["track"]), None, str(r["url"]) if r["url"] else None)
+        Candidate(str(r["artist"]), str(r["track"]), artist.match, _recording_url(str(r["mbid"])))
         for r in rows
     ]
 
@@ -390,11 +469,11 @@ def similar(
     playlist_id: str,
     seed: Seed,
     *,
-    api: LastfmApi,
+    api: MusicApi,
     limit: int,
     now: datetime | None = None,
 ) -> list[Recommendation]:
-    """Playlist songs Last.fm rates similar to ``seed``, best first."""
+    """Playlist songs ListenBrainz rates similar to ``seed``, best first."""
     now = now or datetime.now(UTC)
     index = _playlist_index(conn, playlist_id)
     seen = {norm(seed.artist, seed.track)}
@@ -479,7 +558,7 @@ def _lookup_youtube(
 def _prefetch_youtube(
     conn: sqlite3.Connection,
     resolver: YoutubeResolver,
-    tracks: Iterable[TrackInfo | SimilarTrack],
+    tracks: Iterable[Candidate],
     now: datetime,
 ) -> set[tuple[str, str]]:
     """Search the uncached ``tracks`` in parallel and store them, so ``_lookup_youtube`` hits.
@@ -519,7 +598,7 @@ def discover(
     playlist_id: str,
     seed: Seed,
     *,
-    api: LastfmApi,
+    api: MusicApi,
     resolver: YoutubeResolver,
     limit: int,
     new_artists: bool = False,
@@ -535,13 +614,13 @@ def discover(
     failed: set[tuple[str, str]] = set()  # searches that errored: skip, don't retry now
     out: list[Recommendation] = []
 
-    def eligible(t: TrackInfo | SimilarTrack) -> bool:
+    def eligible(t: Candidate) -> bool:
         key = norm(t.artist, t.track)
         if key in seen or key in index.by_key or key in failed:
             return False
         return not (new_artists and _has_artist(index, t.artist))
 
-    def consider(t: TrackInfo | SimilarTrack, match: float, basis: Basis) -> bool:
+    def consider(t: Candidate, match: float, basis: Basis) -> bool:
         """Add ``t`` if it's new and on YouTube; report whether it was added."""
         if not eligible(t):
             return False
@@ -562,7 +641,7 @@ def discover(
     # batch fills the list exactly, so none is wasted.
     pending = iter(similar_for(conn, seed, api=api, now=now))
     while len(out) < limit:
-        batch: list[SimilarTrack] = []
+        batch: list[Candidate] = []
         for t in pending:
             if eligible(t):
                 batch.append(t)
@@ -587,7 +666,7 @@ def discover(
     start = 0
     while start < len(related) and len(out) < limit:
         # As above: no more songs per batch than are still missing.
-        batch_quota: list[tuple[SimilarArtist, int]] = []
+        batch_quota: list[tuple[_Related, int]] = []
         room = limit - len(out)
         while start < len(related) and room:
             a = related[start]
@@ -595,7 +674,7 @@ def discover(
             want = min(_SEED_ARTIST_TRACKS if a.name == seed.artist else 1, room)
             batch_quota.append((a, want))
             room -= want
-        top = {a.name: _top_tracks(conn, a.name, api=api, now=now) for a, _ in batch_quota}
+        top = {a.name: _top_tracks(conn, a, api=api, now=now) for a, _ in batch_quota}
         picks = [t for a, want in batch_quota for t in islice(filter(eligible, top[a.name]), want)]
         failed |= _prefetch_youtube(conn, resolver, picks, now)
         for a, want in batch_quota:

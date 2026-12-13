@@ -1,13 +1,13 @@
 """``warm``: build every song's page queue ahead of time, so the first tap is instant.
 
-A tap on a song the page hasn't seen makes Last.fm calls and a yt-dlp search
+A tap on a song the page hasn't seen makes ListenBrainz calls and a yt-dlp search
 per new song, about 20 s on the Raspberry Pi. ``warm`` builds the same queue
 the page would (:func:`.play.seed_queue` with the page's defaults, then again
 with "only new artists"), so those calls land in the caches the page reads:
 ``similar_tracks`` and ``artist_cache`` (30 days) and ``youtube_lookups``
 (forever). It keeps no state of its own. A song whose lookups are all cached
 costs no search, so each run picks up where the last stopped, and after the
-first round only new songs (and Last.fm's 30-day refreshes) cost anything.
+first round only new songs (and 30-day cache refreshes) cost anything.
 
 Unlike a tap, it isn't in a hurry: one search at a time with a pause after
 each, so YouTube sees a trickle from this IP rather than bursts. A run stops
@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .lastfm import LastfmApi
+from .listenbrainz import MusicApi
 from .play import DEFAULT_LIMIT, DEFAULT_NEW, seed_queue
 from .similar import Seed, YoutubeHit, YoutubeLookupFailed, YoutubeResolver
 from .titles import norm
@@ -103,7 +103,8 @@ def _seeds(conn: sqlite3.Connection, playlist_id: str) -> list[Seed]:
     seeds: dict[tuple[str, str], Seed] = {}
     for r in conn.execute(
         """
-        SELECT p.video_id, MIN(p.title) AS title, m.artist, m.track
+        SELECT p.video_id, MIN(p.title) AS title, m.artist, m.track,
+               m.recording_mbid, m.artist_mbid
         FROM playlist_items p
         JOIN track_metadata m ON m.video_id = p.video_id AND m.status IN ('matched', 'manual')
         WHERE p.playlist_id = ? AND p.removed_at IS NULL AND p.unavailable_at IS NULL
@@ -114,7 +115,14 @@ def _seeds(conn: sqlite3.Connection, playlist_id: str) -> list[Seed]:
     ):
         seeds.setdefault(
             norm(r["artist"], r["track"]),
-            Seed(r["video_id"], r["title"] or "", r["artist"], r["track"]),
+            Seed(
+                r["video_id"],
+                r["title"] or "",
+                r["artist"],
+                r["track"],
+                r["recording_mbid"],
+                r["artist_mbid"],
+            ),
         )
     return list(seeds.values())
 
@@ -123,7 +131,7 @@ def warm(
     conn: sqlite3.Connection,
     playlist_id: str,
     *,
-    api: LastfmApi,
+    api: MusicApi,
     resolver: YoutubeResolver,
     max_minutes: float,
     pause_s: float = PAUSE_S,
@@ -145,7 +153,7 @@ def warm(
         # default is what a tap shows, so a short run covers it first.
         for new_artists in (False, True):
             for seed in seeds:
-                paced.check()  # cached songs make no search, but may refresh Last.fm
+                paced.check()  # cached songs make no search, but may refresh ListenBrainz
                 seed_queue(
                     conn,
                     playlist_id,
