@@ -11,7 +11,7 @@ from support.fakes import FakeLastfm, FakeResolver
 from support.playlist import PLAYLIST, seed_playlist
 
 from better_yt_playlist import db
-from better_yt_playlist.lastfm import SimilarArtist, SimilarTrack, TrackInfo
+from better_yt_playlist.lastfm import LastfmUnavailable, SimilarArtist, SimilarTrack, TrackInfo
 from better_yt_playlist.match import set_manual
 from better_yt_playlist.similar import (
     AmbiguousSeed,
@@ -490,3 +490,68 @@ def test_ytdlp_resolver_raises_when_yt_dlp_fails(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: done)
     with pytest.raises(YoutubeLookupFailed, match="429"):
         YtDlpResolver().resolve("X", "Song")
+
+
+# --- Last.fm unavailable (error 33): serve what is cached, however old ---------
+
+
+def test_similar_uses_stale_cache_when_lastfm_unavailable(conn: sqlite3.Connection) -> None:
+    api = _api_with_similar(_sim("Adele", "Hello", 0.9))
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    fresh = similar(conn, PLAYLIST, seed, api=api, limit=5, now=NOW)
+    assert fresh[0].video_id == "vHello" and fresh[0].basis == Basis.TRACK
+
+    api.unavailable = True
+    stale = similar(conn, PLAYLIST, seed, api=api, limit=5, now=NOW + timedelta(days=90))
+    assert stale == fresh
+
+
+def test_similar_uses_stale_artist_cache_when_lastfm_unavailable(
+    conn: sqlite3.Connection,
+) -> None:
+    api = FakeLastfm(
+        known=[LOSER], similar_artist_map={"tame impala": [SimilarArtist("Adele", 0.5)]}
+    )
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    fresh = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)
+    assert {r.basis for r in fresh} == {Basis.ARTIST} and fresh
+
+    api.unavailable = True
+    stale = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW + timedelta(days=90))
+    assert stale == fresh
+
+
+def test_similar_without_cache_raises_when_lastfm_unavailable(conn: sqlite3.Connection) -> None:
+    api = FakeLastfm(known=[LOSER], unavailable=True)
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    with pytest.raises(LastfmUnavailable):
+        similar(conn, PLAYLIST, seed, api=api, limit=5, now=NOW)
+
+
+def test_stale_fallback_keeps_fetched_at_so_a_working_provider_refreshes(
+    conn: sqlite3.Connection,
+) -> None:
+    api = FakeLastfm(
+        known=[LOSER],
+        similar={("tame impala", "loser"): [_sim("Adele", "Hello", 0.9)]},
+        similar_artist_map={"tame impala": [SimilarArtist("Adele", 0.5)]},
+    )
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)
+    before = (
+        conn.execute("SELECT fetched_at FROM similar_fetches").fetchall(),
+        conn.execute("SELECT fetched_at FROM artist_cache").fetchall(),
+    )
+
+    api.unavailable = True
+    similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW + timedelta(days=90))
+    after = (
+        conn.execute("SELECT fetched_at FROM similar_fetches").fetchall(),
+        conn.execute("SELECT fetched_at FROM artist_cache").fetchall(),
+    )
+    assert after == before
+
+    api.unavailable = False
+    api.similar_calls = 0
+    similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW + timedelta(days=91))
+    assert api.similar_calls == 1

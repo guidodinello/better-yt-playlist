@@ -9,7 +9,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from better_yt_playlist.lastfm import LastfmApi, SimilarArtist, SimilarTrack, TrackInfo
+from better_yt_playlist.lastfm import (
+    LastfmApi,
+    LastfmUnavailable,
+    SimilarArtist,
+    SimilarTrack,
+    TrackInfo,
+)
 from better_yt_playlist.listenbrainz import (
     ListenBrainzRequestFailed,
     ListenBrainzUnavailable,
@@ -38,6 +44,12 @@ class FakeLastfm:
     info_calls: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     similar_calls: int = 0
     artist_calls: int = 0
+    # Like Last.fm since 2026-12-01: similarity reads fail with error 33.
+    unavailable: bool = False
+
+    def _check_available(self) -> None:
+        if self.unavailable:
+            raise LastfmUnavailable("Pro Required")
 
     def track_info(self, artist: str, track: str) -> TrackInfo | None:
         self.info_calls.append((artist, track))
@@ -49,14 +61,17 @@ class FakeLastfm:
 
     def similar_tracks(self, artist: str, track: str, *, limit: int) -> list[SimilarTrack]:
         self.similar_calls += 1
+        self._check_available()
         return self.similar.get(norm(artist, track), [])[:limit]
 
     def similar_artists(self, artist: str, *, limit: int) -> list[SimilarArtist]:
         self.artist_calls += 1
+        self._check_available()
         return self.similar_artist_map.get(norm(artist, "")[0], [])[:limit]
 
     def top_tracks(self, artist: str, *, limit: int) -> list[TrackInfo]:
         self.artist_calls += 1
+        self._check_available()
         return self.top.get(norm(artist, "")[0], [])[:limit]
 
 
