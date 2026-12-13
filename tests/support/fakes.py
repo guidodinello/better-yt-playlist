@@ -6,6 +6,7 @@ assignments make pyright flag any drift between a fake and its Protocol.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from better_yt_playlist.lastfm import (
@@ -15,6 +16,14 @@ from better_yt_playlist.lastfm import (
     SimilarTrack,
     TrackInfo,
 )
+from better_yt_playlist.listenbrainz import (
+    ListenBrainzRequestFailed,
+    ListenBrainzUnavailable,
+    MusicApi,
+    RecordingHit,
+)
+from better_yt_playlist.listenbrainz import SimilarArtist as LbSimilarArtist
+from better_yt_playlist.listenbrainz import SimilarRecording as LbSimilarRecording
 from better_yt_playlist.similar import YoutubeHit, YoutubeResolver
 from better_yt_playlist.titles import norm
 
@@ -79,5 +88,57 @@ class FakeResolver:
         return self.hits.get(query)
 
 
+@dataclass(slots=True)
+class FakeMusicApi:
+    """Satisfies :class:`MusicApi` from fixed maps; records the queries it is asked."""
+
+    hits: dict[str, list[RecordingHit]] = field(default_factory=dict[str, list[RecordingHit]])
+    listen_counts: dict[str, int] = field(default_factory=dict[str, int])
+    artist_mbids: dict[str, str] = field(default_factory=dict[str, str])
+    similar_recording_map: dict[str, list[LbSimilarRecording]] = field(
+        default_factory=dict[str, list[LbSimilarRecording]]
+    )
+    similar_artist_map: dict[str, list[LbSimilarArtist]] = field(
+        default_factory=dict[str, list[LbSimilarArtist]]
+    )
+    top: dict[str, list[RecordingHit]] = field(default_factory=dict[str, list[RecordingHit]])
+    queries: list[str] = field(default_factory=list[str])
+    unavailable: bool = False
+    # Queries the service rejects (503) while serving every other one.
+    rejected: set[str] = field(default_factory=set[str])
+
+    def _check(self) -> None:
+        if self.unavailable:
+            raise ListenBrainzUnavailable("503")
+
+    def search_recordings(self, query: str) -> list[RecordingHit]:
+        self._check()
+        self.queries.append(query)
+        if query in self.rejected:
+            raise ListenBrainzRequestFailed(f"rejected {query!r}")
+        return self.hits.get(query, [])
+
+    def artist_mbid(self, recording_mbid: str) -> str | None:
+        self._check()
+        return self.artist_mbids.get(recording_mbid)
+
+    def listens(self, recording_mbids: Sequence[str]) -> dict[str, int]:
+        self._check()
+        return {m: self.listen_counts[m] for m in recording_mbids if m in self.listen_counts}
+
+    def similar_recordings(self, recording_mbid: str) -> list[LbSimilarRecording]:
+        self._check()
+        return self.similar_recording_map.get(recording_mbid, [])
+
+    def similar_artists(self, artist_mbid: str) -> list[LbSimilarArtist]:
+        self._check()
+        return self.similar_artist_map.get(artist_mbid, [])
+
+    def top_recordings(self, artist_mbid: str) -> list[RecordingHit]:
+        self._check()
+        return self.top.get(artist_mbid, [])
+
+
 _lastfm_conforms: LastfmApi = FakeLastfm()
+_music_conforms: MusicApi = FakeMusicApi()
 _resolver_conforms: YoutubeResolver = FakeResolver()

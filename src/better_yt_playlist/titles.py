@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from enum import IntEnum
 
 # A bracketed chunk is noise if it mentions any of these (case-insensitive).
 _NOISE_WORDS = (
@@ -174,3 +175,59 @@ def _norm_part(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     no_marks = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(re.sub(r"[^\w]+", " ", no_marks).split())
+
+
+class Agreement(IntEnum):
+    """How well two (artist, track) names agree; ordered so ``max`` picks the best."""
+
+    NONE = 0
+    LOOSE = 1  # same words, not the same key
+    EXACT = 2  # same :func:`norm` key
+
+
+# Words that don't tell two names apart ("Dua Lipa & Tame Impala" vs "Dua Lipa").
+_STOPWORDS = frozenset({"the", "and", "feat", "ft", "featuring", "x", "with", "y", "vs"})
+
+
+def _tokens(text: str) -> frozenset[str]:
+    return frozenset(_norm_part(text).split()) - _STOPWORDS
+
+
+# What separates the names of one credit: "A & B", "A x B", "A y B", "A, B", "A with B".
+# ("feat." is already cut off by ``_clean_artist``.)
+_CREDIT_SEPARATOR_RE = re.compile(r"\s+(?:x|&|and|y|with|vs\.?)\s+|\s*,\s*", re.IGNORECASE)
+
+
+def _credited_names(artist: str) -> frozenset[str]:
+    """The names a credit lists, each as its significant words: "A & B" → {"a", "b"}."""
+    names = (
+        " ".join(w for w in _norm_part(part).split() if w not in _STOPWORDS)
+        for part in _CREDIT_SEPARATOR_RE.split(_clean_artist(artist))
+    )
+    return frozenset(n for n in names if n)
+
+
+def artists_agree(a: str, b: str) -> bool:
+    """Whether two credits share a credited name: "A" is in "A & B" or "A feat. B".
+
+    Whole names, not words: "Queen" is not "Queen Latifah", "Prince" is not
+    "Prince Royce", "Drake" is not "Drake Bell".
+    """
+    return bool(_credited_names(a) & _credited_names(b))
+
+
+def agreement(artist: str, track: str, other_artist: str, other_track: str) -> Agreement:
+    """Whether two (artist, track) pairs name the same song.
+
+    ``EXACT`` when the :func:`norm` keys match. ``LOOSE`` when the artist credits
+    share a credited name and the tracks have the same words: this catches an extra
+    credited name ("A" vs "A & B") and small wording differences, but never a
+    different track (the same artist's other songs stay apart) or a different act
+    whose name extends this one's ("Drake" vs "Drake Bell").
+    """
+    if norm(artist, track) == norm(other_artist, other_track):
+        return Agreement.EXACT
+    track_words, other_words = _tokens(_norm_track(track)), _tokens(_norm_track(other_track))
+    if track_words and track_words == other_words and artists_agree(artist, other_artist):
+        return Agreement.LOOSE
+    return Agreement.NONE

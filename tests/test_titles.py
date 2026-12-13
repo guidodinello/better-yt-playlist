@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 
 from better_yt_playlist.titles import (
+    Agreement,
+    agreement,
     artist_candidates,
+    artists_agree,
     clean_title,
     norm,
     parse_title,
@@ -109,3 +112,58 @@ def test_norm_equates_name_variants(a: tuple[str, str], b: tuple[str, str]) -> N
 
 def test_norm_keeps_different_songs_apart() -> None:
     assert norm("Tame Impala", "Loser") != norm("Tame Impala", "Lost in Yesterday")
+
+
+@pytest.mark.parametrize(
+    ("stored", "other", "expected"),
+    [
+        # norm equality: accents, case, brackets, feat.
+        (("Tame Impala", "Loser"), ("tame impala", "LOSER (Official Video)"), Agreement.EXACT),
+        # an extra credited name on the other side
+        (("Aria Vega", "Night Drive"), ("Aria Vega & Noor", "Night Drive"), Agreement.LOOSE),
+        (("Aria Vega & Noor", "Night Drive"), ("Aria Vega", "Night Drive"), Agreement.LOOSE),
+        # same words once stop words ("the") are dropped
+        (("Noor", "Dancing in the Dark"), ("Noor", "Dancing in Dark"), Agreement.LOOSE),
+        # a different track by the same artist, or the same track by another artist
+        (("Aria Vega", "Night Drive"), ("Aria Vega", "Day Drive"), Agreement.NONE),
+        (("Aria Vega", "Night Drive"), ("Noor", "Night Drive"), Agreement.NONE),
+        # a track that merely contains the words is not the same track
+        (("Aria Vega", "Night"), ("Aria Vega", "Night Drive"), Agreement.NONE),
+        # a different act whose name merely extends the artist's
+        (("Drake", "Hello"), ("Drake Bell", "Hello"), Agreement.NONE),
+        (("", "Night Drive"), ("", "Night Drive"), Agreement.EXACT),
+        (("Aria Vega", ""), ("Aria Vega", "Night Drive"), Agreement.NONE),
+    ],
+)
+def test_agreement(stored: tuple[str, str], other: tuple[str, str], expected: Agreement) -> None:
+    assert agreement(*stored, *other) == expected
+
+
+def test_agreement_orders_exact_above_loose() -> None:
+    assert Agreement.EXACT > Agreement.LOOSE > Agreement.NONE
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ("Aria Vega", "aria vega", True),
+        ("Aria Vega", "Aria Vega & Noor", True),
+        ("Aria Vega", "Noor", False),
+        ("", "Noor", False),
+        ("The Weeknd Quartet", "Weeknd Quartet", True),
+        # a credit separator or a featured name: the same act, one more name
+        ("Aria Vega", "Aria Vega feat. Noor", True),
+        ("Aria Vega", "Aria Vega, Noor", True),
+        ("Aria Vega", "Aria Vega x Noor", True),
+        ("Aria Vega", "Aria Vega y Noor", True),
+        ("Wisin & Yandel", "Wisin & Yandel", True),
+        # a longer name is another act, not a credit
+        ("Queen", "Queen Latifah", False),
+        ("Prince", "Prince Royce", False),
+        ("Drake", "Drake Bell", False),
+        ("Muse", "Muse Dash", False),
+        ("Queen Latifah", "Queen", False),
+    ],
+)
+def test_artists_agree(a: str, b: str, expected: bool) -> None:
+    assert artists_agree(a, b) is expected
