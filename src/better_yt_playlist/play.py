@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .lastfm import LastfmApi
+from .listenbrainz import MusicApi
 from .similar import (
     Recommendation,
     Seed,
@@ -38,7 +38,7 @@ _WATCH_VIDEOS_URL = "https://www.youtube.com/watch_videos?video_ids="
 
 class Reason(StrEnum):
     SEED = "seed"
-    TRACK = "track"  # Last.fm track similarity, song already in the playlist
+    TRACK = "track"  # ListenBrainz track similarity, song already in the playlist
     ARTIST = "artist"  # similar-artist fallback, song already in the playlist
     NEW = "new"  # from discover: not in the playlist yet
     BY_ARTIST = "by artist"  # `play --artist`
@@ -58,7 +58,7 @@ def seed_entry(seed: Seed) -> QueueEntry:
 
 
 def from_similar(recs: Sequence[Recommendation]) -> list[QueueEntry]:
-    """``similar`` results, tagged by how Last.fm found them (track or artist)."""
+    """``similar`` results, tagged by how ListenBrainz found them (track or artist)."""
     return [
         QueueEntry(r.video_id, r.artist, r.track, Reason(r.basis), r.title)
         for r in recs
@@ -106,7 +106,7 @@ def seed_queue(
     playlist_id: str,
     seed: Seed,
     *,
-    api: LastfmApi,
+    api: MusicApi,
     limit: int,
     new: int = 0,
     new_artists: bool = False,

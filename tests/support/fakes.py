@@ -111,6 +111,14 @@ class FakeMusicApi:
     # Searches answered before the service goes down (None: never).
     unavailable_after: int | None = None
 
+    @property
+    def similar_calls(self) -> int:
+        return sum(c.startswith("similar_recordings:") for c in self.calls)
+
+    @property
+    def artist_calls(self) -> int:
+        return sum(c.startswith(("similar_artists:", "top_recordings:")) for c in self.calls)
+
     def _check(self) -> None:
         if self.unavailable:
             raise ListenBrainzUnavailable("503")
@@ -146,6 +154,49 @@ class FakeMusicApi:
         self._check()
         self.calls.append(f"top_recordings:{artist_mbid}")
         return self.top.get(artist_mbid, [])
+
+
+def rec_mbid(artist: str, track: str) -> str:
+    """A deterministic recording MBID for a song, so tests can stay name-based."""
+    a, t = norm(artist, track)
+    return f"rec:{a}|{t}"
+
+
+def art_mbid(artist: str) -> str:
+    return f"art:{norm(artist, '')[0]}"
+
+
+def music(
+    *,
+    known: Sequence[tuple[str, str]] = (),
+    similar: dict[tuple[str, str], Sequence[tuple[str, str, float]]] | None = None,
+    similar_artists: dict[str, Sequence[tuple[str, float]]] | None = None,
+    top: dict[str, Sequence[tuple[str, str]]] | None = None,
+    unavailable: bool = False,
+) -> FakeMusicApi:
+    """A :class:`FakeMusicApi` from names: MBIDs are derived with :func:`rec_mbid`/:func:`art_mbid`.
+
+    ``known`` songs are found by an "artist track" search (5000 listens). ``similar`` maps a
+    seed ``(artist, track)`` to ``(artist, track, score)``; ``similar_artists`` an artist to
+    ``(name, score)``; ``top`` an artist to its ``(artist, track)`` top recordings.
+    """
+    api = FakeMusicApi(unavailable=unavailable)
+    for artist, track in known:
+        mbid = rec_mbid(artist, track)
+        api.hits[f"{artist} {track}"] = [RecordingHit(mbid, artist, track)]
+        api.listen_counts[mbid] = 5000
+        api.artist_mbids[mbid] = art_mbid(artist)
+    for (artist, track), rows in (similar or {}).items():
+        api.similar_recording_map[rec_mbid(artist, track)] = [
+            LbSimilarRecording(rec_mbid(a, t), a, t, score) for a, t, score in rows
+        ]
+    for artist, artist_rows in (similar_artists or {}).items():
+        api.similar_artist_map[art_mbid(artist)] = [
+            LbSimilarArtist(art_mbid(name), name, score) for name, score in artist_rows
+        ]
+    for artist, song_rows in (top or {}).items():
+        api.top[art_mbid(artist)] = [RecordingHit(rec_mbid(a, t), a, t) for a, t in song_rows]
+    return api
 
 
 _lastfm_conforms: LastfmApi = FakeLastfm()

@@ -7,21 +7,20 @@ from html import unescape
 
 import pytest
 from fastapi.testclient import TestClient
-from support.fakes import FakeLastfm, FakeResolver
-from support.playlist import PLAYLIST, seed_playlist
+from support.fakes import FakeMusicApi, FakeResolver, music
+from support.playlist import PLAYLIST, give_mbids, seed_playlist
 
 from better_yt_playlist import db
 from better_yt_playlist.db import connect as connect_in_thread
-from better_yt_playlist.lastfm import LastfmError, SimilarTrack
+from better_yt_playlist.listenbrainz import ListenBrainzError, SimilarRecording
 from better_yt_playlist.match import set_manual
 from better_yt_playlist.serve import create_app
 from better_yt_playlist.similar import YoutubeHit
-from better_yt_playlist.titles import norm
 
 LOSER_SIMILAR = [
-    SimilarTrack("Tame Impala", "Lost in Yesterday", 0.9, None, None),
-    SimilarTrack("Adele", "Hello", 0.5, None, None),
-    SimilarTrack("New Band", "Fresh Song", 0.4, None, None),  # not in the playlist
+    ("Tame Impala", "Lost in Yesterday", 0.9),
+    ("Adele", "Hello", 0.5),
+    ("New Band", "Fresh Song", 0.4),  # not in the playlist
 ]
 
 
@@ -46,14 +45,15 @@ def conn(tmp_path, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Connection:
         ("vDespecha", "ROSALÍA", "DESPECHÁ"),
     ]:
         set_manual(conn, vid, artist, track)
+        give_mbids(conn, vid, artist, track)
     return conn
 
 
-def _client(lastfm: FakeLastfm | None = None, resolver: FakeResolver | None = None) -> TestClient:
-    api = lastfm or FakeLastfm(similar={norm("Tame Impala", "Loser"): LOSER_SIMILAR})
+def _client(api: FakeMusicApi | None = None, resolver: FakeResolver | None = None) -> TestClient:
+    api = api or music(similar={("Tame Impala", "Loser"): LOSER_SIMILAR})
     # The app opens (and closes) a connection per request in its worker threads, so it gets
     # the real connect: conftest's tracking wrapper would close them again on the main thread.
-    app = create_app(PLAYLIST, connect=connect_in_thread, lastfm=lambda: api, resolver=resolver)
+    app = create_app(PLAYLIST, connect=connect_in_thread, music=lambda: api, resolver=resolver)
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -157,11 +157,11 @@ def test_tapping_a_song_mixes_in_new_songs_by_default_and_0_turns_it_off() -> No
 
 @pytest.mark.usefixtures("conn")
 def test_only_new_artists_drops_new_songs_by_playlist_artists() -> None:
-    api = FakeLastfm(
+    api = music(
         similar={
-            norm("Tame Impala", "Loser"): [
+            ("Tame Impala", "Loser"): [
                 *LOSER_SIMILAR,
-                SimilarTrack("Adele", "Skyfall", 0.3, None, None),  # new song, known artist
+                ("Adele", "Skyfall", 0.3),  # new song, known artist
             ]
         }
     )
@@ -171,7 +171,7 @@ def test_only_new_artists_drops_new_songs_by_playlist_artists() -> None:
             "Adele - Skyfall": YoutubeHit("vSky", "t", "c"),
         }
     )
-    client = _client(lastfm=api, resolver=resolver)
+    client = _client(api=api, resolver=resolver)
     assert {"vFresh", "vSky"} <= set(_play_ids(client.get("/play", params={"v": "vLoser"}).text))
 
     page = client.get("/play", params={"v": "vLoser", "new_artists": 1})
@@ -204,13 +204,13 @@ def test_unknown_song_and_unknown_path_are_404_pages() -> None:
         assert page.headers["content-type"].startswith("text/html")
 
 
-class _DownLastfm(FakeLastfm):
-    def similar_tracks(self, artist: str, track: str, *, limit: int) -> list[SimilarTrack]:
-        raise LastfmError("track.getSimilar failed (HTTP 503)")
+class _DownMusic(FakeMusicApi):
+    def similar_recordings(self, recording_mbid: str) -> list[SimilarRecording]:
+        raise ListenBrainzError("similar-recordings failed (HTTP 503)")
 
 
 @pytest.mark.usefixtures("conn")
-def test_lastfm_failure_is_a_502_page() -> None:
-    page = _client(lastfm=_DownLastfm()).get("/play", params={"v": "vLoser"})
+def test_listenbrainz_failure_is_a_502_page() -> None:
+    page = _client(api=_DownMusic()).get("/play", params={"v": "vLoser"})
     assert page.status_code == 502
-    assert "Last.fm" in page.text
+    assert "ListenBrainz" in page.text

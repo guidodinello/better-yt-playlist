@@ -8,6 +8,18 @@ from collections.abc import Sequence
 PLAYLIST = "PLsongs"
 
 
+def give_mbids(conn: sqlite3.Connection, video_id: str, artist: str, track: str) -> None:
+    """As if ``byp match --resolve`` had run: the deterministic MBIDs of ``support.fakes``."""
+    from support.fakes import art_mbid, rec_mbid
+
+    conn.execute(
+        "UPDATE track_metadata SET recording_mbid = ?, artist_mbid = ?, resolved_at = 'x' "
+        "WHERE video_id = ?",
+        (rec_mbid(artist, track), art_mbid(artist), video_id),
+    )
+    conn.commit()
+
+
 def seed_playlist(
     conn: sqlite3.Connection,
     songs: Sequence[tuple[str, str, str | None]],

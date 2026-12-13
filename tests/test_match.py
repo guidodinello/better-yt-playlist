@@ -528,3 +528,18 @@ def test_artist_only_identity_stores_the_artist_mbid(conn: sqlite3.Connection) -
     row = _meta(conn)["v1"]
     assert row["recording_mbid"] is None and row["artist_mbid"] == ARTIST_MBID
     assert row["resolved_at"] is not None
+
+
+def test_a_manual_correction_clears_the_old_mbids(conn: sqlite3.Connection) -> None:
+    seed_playlist(conn, [("v1", "Aria Vega - Night Drive", None)])
+    _insert_meta(conn, "v1", "Aria Vega", "Night Drive")
+    resolve_missing(conn, _api(NIGHT))
+    assert _meta(conn)["v1"]["recording_mbid"] == "m-night"
+    set_manual(conn, "v1", "Zed Moon", "Low Tide")
+    row = _meta(conn)["v1"]
+    assert (row["recording_mbid"], row["artist_mbid"], row["listens"], row["resolved_at"]) == (
+        None,
+        None,
+        None,
+        None,
+    )

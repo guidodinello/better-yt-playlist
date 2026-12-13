@@ -95,7 +95,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(video_id) DO UPDATE SET
     artist = excluded.artist, track = excluded.track, status = excluded.status,
     source = excluded.source, lastfm_url = excluded.lastfm_url, mbid = excluded.mbid,
-    matched_at = excluded.matched_at
+    matched_at = excluded.matched_at,
+    -- a new identity invalidates the old MBIDs; resolve_missing or store_identity refill them
+    recording_mbid = NULL, artist_mbid = NULL, listens = NULL, resolved_at = NULL
 """
 
 
@@ -286,6 +288,29 @@ def store_result(conn: sqlite3.Connection, video_id: str, result: MatchResult) -
             info.mbid if info else None,
             _now(),
         ),
+    )
+
+
+def store_identity(conn: sqlite3.Connection, video_id: str, identity: Identity) -> None:
+    """Record a ListenBrainz identity: names, MBIDs and listens, resolved now."""
+    now = _now()
+    conn.execute(
+        _UPSERT,
+        (
+            video_id,
+            identity.artist,
+            identity.track,
+            MatchStatus.MATCHED,
+            identity.source,
+            None,
+            None,
+            now,
+        ),
+    )
+    conn.execute(
+        "UPDATE track_metadata SET recording_mbid = ?, artist_mbid = ?, listens = ?, "
+        "resolved_at = ? WHERE video_id = ?",
+        (identity.recording_mbid, identity.artist_mbid, identity.listens, now, video_id),
     )
 
 

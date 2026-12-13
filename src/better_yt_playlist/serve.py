@@ -4,13 +4,13 @@ Search the songs playlist, tap a song (or its artist), get the queue and one
 button that opens it on YouTube. Server-rendered HTML, no JavaScript. The
 routes only parse the request and call the same functions as ``byp play``
 (:func:`.play.seed_queue`, :func:`.play.artist_queue`). Read-only apart from
-the on-the-spot Last.fm match ``resolve_seed`` does for a seed that has none
+the on-the-spot match ``resolve_seed`` does for a seed that has none
 yet.
 
 Seeds are always picked by video id from the song list, so a fuzzy query
 never has to be resolved and :class:`.similar.AmbiguousSeed` can't happen.
 
-Each request opens its own SQLite connection and Last.fm client: plain ``def``
+Each request opens its own SQLite connection and ListenBrainz client: plain ``def``
 routes run in FastAPI's thread pool, a connection can't cross threads, and the
 client's rate limiter isn't thread-safe.
 """
@@ -30,7 +30,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .lastfm import LastfmApi, LastfmError
+from .listenbrainz import ListenBrainzError, MusicApi
 from .play import (
     DEFAULT_LIMIT,
     DEFAULT_NEW,
@@ -71,7 +71,7 @@ class BadRequest(ValueError):
 def find_songs(conn: sqlite3.Connection, playlist_id: str, query: str) -> list[Song]:
     """Live, playable songs matching ``query`` (see :func:`.search.search`), best first.
 
-    Searches the YouTube title, the Last.fm artist/track and the channel. An empty
+    Searches the YouTube title, the artist/track and the channel. An empty
     query lists every song in playlist order.
     """
     rows = conn.execute(
@@ -103,7 +103,7 @@ def create_app(
     playlist_id: str,
     *,
     connect: Callable[[], sqlite3.Connection],
-    lastfm: Callable[[], LastfmApi],
+    music: Callable[[], MusicApi],
     resolver: YoutubeResolver | None,
 ) -> FastAPI:
     """The web app. ``resolver`` is None when yt-dlp isn't installed: no new songs then."""
@@ -132,7 +132,7 @@ def create_app(
                 return render_queue(
                     artist, {"artist": artist}, queue, Options(limit, shuffle, None, False)
                 )
-            api = lastfm()
+            api = music()
             seed = resolve_seed(conn, playlist_id, v, api=api)
             try:
                 queue = seed_queue(
@@ -161,8 +161,8 @@ def create_app(
     async def unknown_seed(request: Request, exc: SeedError) -> HTMLResponse:
         return HTMLResponse(render_error(str(exc)), status_code=404)
 
-    async def lastfm_failed(request: Request, exc: LastfmError) -> HTMLResponse:
-        return HTMLResponse(render_error(f"Last.fm: {exc}"), status_code=502)
+    async def music_failed(request: Request, exc: ListenBrainzError) -> HTMLResponse:
+        return HTMLResponse(render_error(f"ListenBrainz: {exc}"), status_code=502)
 
     async def http_error(request: Request, exc: StarletteHTTPException) -> HTMLResponse:
         return HTMLResponse(render_error(str(exc.detail)), status_code=exc.status_code)
@@ -177,7 +177,7 @@ def create_app(
     app.exception_handler(BadRequest)(bad_request)
     app.exception_handler(RequestValidationError)(invalid_params)
     app.exception_handler(SeedError)(unknown_seed)
-    app.exception_handler(LastfmError)(lastfm_failed)
+    app.exception_handler(ListenBrainzError)(music_failed)
     app.exception_handler(StarletteHTTPException)(http_error)
     app.exception_handler(Exception)(crashed)
     return app
@@ -250,7 +250,7 @@ def render_search(query: str, songs: Sequence[Song]) -> str:
     items: list[str] = []
     for s in songs:
         # The upload's own title: it says which version this is (a remix, an edit,
-        # slowed + reverb), which the Last.fm name hides.
+        # slowed + reverb), which the canonical name hides.
         song_link = (
             f'<a class=song href="{_href("/play", {"v": s.video_id})}">{escape(s.title)}</a>'
         )
@@ -258,7 +258,7 @@ def render_search(query: str, songs: Sequence[Song]) -> str:
             artist_link = _href("/play", {"artist": s.artist or ""})
             meta = f'<a href="{artist_link}">{escape(s.artist or "")}</a>'
         else:
-            meta = "not matched to Last.fm yet<span class=chip>?</span>"
+            meta = "not matched yet<span class=chip>?</span>"
         items.append(f"<li>{song_link}<span class=meta>{meta}</span></li>")
     count = f"{len(songs)} song{'s' if len(songs) != 1 else ''}"
     body = (
@@ -295,7 +295,7 @@ def render_queue(
     )
     if any(e.reason is Reason.ARTIST for e in queue):
         body += (
-            "<p class=muted>via artist: Last.fm has no track-level data here; "
+            "<p class=muted>via artist: ListenBrainz has no track-level data here; "
             "picked by similar artists.</p>"
         )
     return _page(title, body)

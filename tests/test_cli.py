@@ -71,17 +71,27 @@ def test_match_exits_zero_when_lastfm_unavailable(
     assert "Pro Required" in caplog.text
 
 
-def test_warm_exits_zero_when_lastfm_unavailable(
+def test_warm_exits_zero_when_listenbrainz_unavailable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    from support.fakes import FakeMusicApi
+    from support.playlist import give_mbids
+
+    from better_yt_playlist import db
+    from better_yt_playlist.listenbrainz import ListenBrainzClient
+
     monkeypatch.setenv("BYP_DB", str(tmp_path / "t.db"))
     _seed_matched_song(tmp_path)
+    give_mbids(db.connect(), "v1", "Artist", "Song")  # so warm asks ListenBrainz
+    monkeypatch.setattr(
+        ListenBrainzClient, "from_env", staticmethod(lambda: FakeMusicApi(unavailable=True))
+    )
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/yt-dlp")
+    monkeypatch.setattr("sys.argv", ["byp", "warm", "--playlist", "PL"])
     with caplog.at_level(logging.WARNING, logger="byp"):
-        code = _run(
-            monkeypatch, tmp_path, "warm", "--playlist", "PL", status=403, body=_PRO_REQUIRED
-        )
+        code = cli.main()
     assert code == 0
-    assert "Pro Required" in caplog.text
+    assert "ListenBrainz unavailable" in caplog.text
 
 
 def _seed_matched_song(tmp_path: Path) -> None:

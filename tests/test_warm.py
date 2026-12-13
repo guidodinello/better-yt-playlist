@@ -6,12 +6,11 @@ import sqlite3
 import threading
 
 import pytest
-from support.fakes import FakeLastfm, FakeResolver
-from support.playlist import PLAYLIST, seed_playlist
+from support.fakes import FakeMusicApi, FakeResolver, music
+from support.playlist import PLAYLIST, give_mbids, seed_playlist
 
 from better_yt_playlist import db
 from better_yt_playlist import warm as warm_module
-from better_yt_playlist.lastfm import SimilarArtist, SimilarTrack, TrackInfo
 from better_yt_playlist.match import set_manual
 from better_yt_playlist.play import DEFAULT_LIMIT, DEFAULT_NEW, FILL_NEW_MAX, Reason, seed_queue
 from better_yt_playlist.similar import YoutubeHit, YoutubeLookupFailed, resolve_seed
@@ -38,19 +37,20 @@ def conn(tmp_path, monkeypatch: pytest.MonkeyPatch) -> sqlite3.Connection:
         ("vHello", "Adele", "Hello"),
     ]:
         set_manual(conn, vid, artist, track)
+        give_mbids(conn, vid, artist, track)
     return conn
 
 
-def _api() -> FakeLastfm:
+def _api() -> FakeMusicApi:
     similar = [
-        SimilarTrack("Adele", "Skyfall", 0.9, None, None),  # known artist: skipped by new_artists
-        *(SimilarTrack(n, "Song", 0.5, None, None) for n in NEW),
+        ("Adele", "Skyfall", 0.9),  # known artist: skipped by new_artists
+        *((n, "Song", 0.5) for n in NEW),
     ]
-    return FakeLastfm(
+    return music(
         similar={("tame impala", "loser"): similar, ("adele", "hello"): similar[1:]},
-        # A short playlist sends `similar` into its artist fill: Last.fm calls of its own.
-        similar_artist_map={"tame impala": [SimilarArtist("Adele", 0.5)]},
-        top={"adele": [TrackInfo("Adele", "Easy on Me", None, None)]},
+        # A short playlist sends `similar` into its artist fill: calls of its own.
+        similar_artists={"tame impala": [("Adele", 0.5)]},
+        top={"adele": [("Adele", "Easy on Me")]},
     )
 
 
@@ -74,14 +74,14 @@ class _Clock:
 
 
 def _warm(
-    conn: sqlite3.Connection, api: FakeLastfm, resolver: FakeResolver, **kw: float
+    conn: sqlite3.Connection, api: FakeMusicApi, resolver: FakeResolver, **kw: float
 ) -> WarmStats:
     clock = _Clock()
     opts = {"max_minutes": 60.0, "pause_s": 1.0} | kw
     return warm(conn, PLAYLIST, api=api, resolver=resolver, sleep=clock.sleep, clock=clock, **opts)
 
 
-def test_after_warm_a_tap_makes_no_lastfm_call_or_search(conn: sqlite3.Connection) -> None:
+def test_after_warm_a_tap_makes_no_listenbrainz_call_or_search(conn: sqlite3.Connection) -> None:
     api = _api()
     stats = _warm(conn, api, FakeResolver(_hits()))
     assert (stats.songs, stats.warmed, stats.stopped) == (2, 4, None)

@@ -33,7 +33,7 @@ from . import __version__
 if TYPE_CHECKING:
     import sqlite3
 
-    from .lastfm import LastfmApi
+    from .listenbrainz import MusicApi
     from .similar import Seed
 
 logger = logging.getLogger("byp")
@@ -159,8 +159,8 @@ def main() -> int:
         help="Pin one video's artist/track by hand (never overwritten by match)",
     )
     for name, help_text in (
-        ("similar", "Songs in the playlist similar to a seed song (Last.fm)"),
-        ("discover", "Similar songs NOT in the playlist, found on YouTube (Last.fm + yt-dlp)"),
+        ("similar", "Songs in the playlist similar to a seed song (ListenBrainz)"),
+        ("discover", "Similar songs NOT in the playlist, found on YouTube (ListenBrainz + yt-dlp)"),
     ):
         p_rec = sub.add_parser(name, help=help_text)
         p_rec.add_argument("seed", help="Video id, or text in the song's title/artist/track")
@@ -231,12 +231,12 @@ def main() -> int:
             raise SystemExit("--new-artists needs --new N")
         if args.limit < 1 or args.new < 0:
             raise SystemExit("--limit must be at least 1 and --new can't be negative")
-        from .lastfm import LastfmError
+        from .listenbrainz import ListenBrainzError
 
         try:
             _run_play(args)
-        except LastfmError as exc:
-            raise SystemExit(f"Last.fm: {exc}") from exc
+        except ListenBrainzError as exc:
+            raise SystemExit(f"ListenBrainz: {exc}") from exc
         return 0
 
     if args.command == "serve":
@@ -250,15 +250,15 @@ def main() -> int:
             raise SystemExit("no playlist — pass --playlist or set BYP_SONGS_PLAYLIST")
         if args.max_minutes <= 0:
             raise SystemExit("--max-minutes must be positive")
-        from .lastfm import LastfmError, LastfmUnavailable
+        from .listenbrainz import ListenBrainzError, ListenBrainzUnavailable
 
         try:
             _run_warm(args)
-        except LastfmUnavailable as exc:
-            # Nightly unit: an outage Last.fm imposes isn't a failure of this run.
-            logger.warning("Last.fm unavailable, skipping warm: %s", exc)
-        except LastfmError as exc:
-            raise SystemExit(f"Last.fm: {exc}") from exc
+        except ListenBrainzUnavailable as exc:
+            # Nightly unit: an outage ListenBrainz imposes isn't a failure of this run.
+            logger.warning("ListenBrainz unavailable, skipping warm: %s", exc)
+        except ListenBrainzError as exc:
+            raise SystemExit(f"ListenBrainz: {exc}") from exc
         return 0
 
     if args.command == "match" and args.resolve:
@@ -378,7 +378,7 @@ def _run_serve(args: argparse.Namespace) -> None:
     import shutil
 
     from .db import connect, db_path
-    from .lastfm import LastfmClient
+    from .listenbrainz import ListenBrainzClient
     from .similar import YtDlpResolver
 
     try:
@@ -388,12 +388,12 @@ def _run_serve(args: argparse.Namespace) -> None:
     # connect() would silently create an empty database and serve no songs.
     if not db_path().is_file():
         raise SystemExit(f"no database at {db_path().resolve()} — run byp sync first")
-    LastfmClient.from_env()  # fail now, not on the first tap, when the key is missing
+    ListenBrainzClient.from_env()  # fail now, not on the first tap, when BYP_CONTACT is missing
     resolver = YtDlpResolver() if shutil.which("yt-dlp") else None
     if resolver is None:
         logger.info("yt-dlp not found: the page won't offer new songs")
     app = create_app(
-        args.playlist, connect=connect, lastfm=LastfmClient.from_env, resolver=resolver
+        args.playlist, connect=connect, music=ListenBrainzClient.from_env, resolver=resolver
     )
     run(app, host=args.host, port=args.port)
 
@@ -402,7 +402,7 @@ def _run_warm(args: argparse.Namespace) -> None:
     import shutil
 
     from .db import connect
-    from .lastfm import LastfmClient
+    from .listenbrainz import ListenBrainzClient
     from .similar import YtDlpResolver
     from .warm import warm
 
@@ -411,7 +411,7 @@ def _run_warm(args: argparse.Namespace) -> None:
     stats = warm(
         connect(),
         args.playlist,
-        api=LastfmClient.from_env(),
+        api=ListenBrainzClient.from_env(),
         resolver=YtDlpResolver(),
         max_minutes=args.max_minutes,
     )
@@ -464,11 +464,11 @@ def _run_song_command(args: argparse.Namespace) -> None:
     import sys
     from dataclasses import asdict
 
-    from .lastfm import LastfmClient
+    from .listenbrainz import ListenBrainzClient
     from .query import format_table
     from .similar import YtDlpResolver, discover, similar
 
-    api = LastfmClient.from_env()
+    api = ListenBrainzClient.from_env()
     seed = _resolve_seed_or_exit(conn, args.playlist, args.seed, api)
 
     if args.command == "similar":
@@ -504,12 +504,12 @@ def _run_song_command(args: argparse.Namespace) -> None:
     if not recs:
         print("(nothing found)")
     if any(r.basis == "artist" for r in recs):
-        print("\nvia artist: Last.fm has no track-level data here; picked by similar artists")
-    print("\nSimilarity data: Last.fm")
+        print("\nvia artist: ListenBrainz has no track-level data here; picked by similar artists")
+    print("\nSimilarity data: ListenBrainz / MusicBrainz")
 
 
 def _resolve_seed_or_exit(
-    conn: sqlite3.Connection, playlist_id: str, query: str, api: LastfmApi
+    conn: sqlite3.Connection, playlist_id: str, query: str, api: MusicApi
 ) -> Seed:
     from .similar import AmbiguousSeed, SeedError, resolve_seed
 
@@ -541,10 +541,10 @@ def _run_play(args: argparse.Namespace) -> None:
         if not queue:
             raise SystemExit(f"no matched songs by {args.artist!r} in the playlist — run byp match")
     else:
-        from .lastfm import LastfmClient
+        from .listenbrainz import ListenBrainzClient
         from .similar import YtDlpResolver
 
-        api = LastfmClient.from_env()
+        api = ListenBrainzClient.from_env()
         seed = _resolve_seed_or_exit(conn, args.playlist, args.seed, api)
         queue = seed_queue(
             conn,
