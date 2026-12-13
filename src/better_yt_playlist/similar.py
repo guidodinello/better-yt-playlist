@@ -23,6 +23,11 @@ run would. Only the searches leave the main thread; the connection doesn't.
 A search that *fails* (yt-dlp error or timeout, e.g. YouTube throttling) is
 skipped and never cached, unlike one that finds nothing, so it's retried later.
 
+While Last.fm refuses reads (:class:`.lastfm.LastfmUnavailable`, error 33) a
+cached result is served however old, so the page keeps working on what was
+fetched before; its ``fetched_at`` is left alone so a working source refreshes
+it. A seed or artist never fetched still raises.
+
 ``discover(new_artists=True)`` also drops songs by any artist the playlist
 already has, the seed's own included: new songs *and* new names.
 """
@@ -30,6 +35,7 @@ already has, the seed's own included: new songs *and* new names.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import subprocess
 from collections.abc import Callable, Iterable, Sequence
@@ -40,10 +46,12 @@ from enum import StrEnum
 from itertools import islice
 from typing import Protocol, runtime_checkable
 
-from .lastfm import LastfmApi, SimilarArtist, SimilarTrack, TrackInfo
+from .lastfm import LastfmApi, LastfmUnavailable, SimilarArtist, SimilarTrack, TrackInfo
 from .match import MatchStatus, identify, store_result
 from .search import rank
 from .titles import artist_candidates, norm
+
+logger = logging.getLogger("byp")
 
 CACHE_TTL = timedelta(days=30)
 # How many similar tracks to ask Last.fm for. Only a slice survives the
@@ -212,16 +220,15 @@ def similar_for(
         "SELECT fetched_at FROM similar_fetches WHERE seed_artist = ? AND seed_track = ?", key
     ).fetchone()
     if fetched is not None and fetched["fetched_at"] >= _ts(now - CACHE_TTL):
-        return [
-            SimilarTrack(r["artist"], r["track"], r["match"], r["mbid"], r["lastfm_url"])
-            for r in conn.execute(
-                "SELECT * FROM similar_tracks WHERE seed_artist = ? AND seed_track = ? "
-                "ORDER BY match DESC",
-                key,
-            )
-        ]
+        return _cached_similar(conn, key)
 
-    tracks = api.similar_tracks(seed.artist, seed.track, limit=_SIMILAR_FETCH_LIMIT)
+    try:
+        tracks = api.similar_tracks(seed.artist, seed.track, limit=_SIMILAR_FETCH_LIMIT)
+    except LastfmUnavailable as exc:
+        if fetched is None:
+            raise
+        logger.info("Last.fm unavailable, using the stale cache for %s - %s: %s", *key, exc)
+        return _cached_similar(conn, key)
     conn.execute("DELETE FROM similar_tracks WHERE seed_artist = ? AND seed_track = ?", key)
     conn.executemany(
         "INSERT OR IGNORE INTO similar_tracks "
@@ -236,6 +243,17 @@ def similar_for(
     )
     conn.commit()
     return tracks
+
+
+def _cached_similar(conn: sqlite3.Connection, key: tuple[str, str]) -> list[SimilarTrack]:
+    return [
+        SimilarTrack(r["artist"], r["track"], r["match"], r["mbid"], r["lastfm_url"])
+        for r in conn.execute(
+            "SELECT * FROM similar_tracks WHERE seed_artist = ? AND seed_track = ? "
+            "ORDER BY match DESC",
+            key,
+        )
+    ]
 
 
 def _artist_key(name: str) -> str:
@@ -256,7 +274,13 @@ def _cached_artist_call(
     ).fetchone()
     if row is not None and row["fetched_at"] >= _ts(now - CACHE_TTL):
         return json.loads(row["payload"])
-    payload = fetch()
+    try:
+        payload = fetch()
+    except LastfmUnavailable as exc:
+        if row is None:
+            raise
+        logger.info("Last.fm unavailable, using the stale %s cache for %s: %s", kind, key, exc)
+        return json.loads(row["payload"])
     conn.execute(
         "INSERT OR REPLACE INTO artist_cache (kind, artist, fetched_at, payload) "
         "VALUES (?, ?, ?, ?)",
