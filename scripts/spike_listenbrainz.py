@@ -16,13 +16,14 @@ similar recordings and similar artists are already in the playlist. The summary:
 4. coverage by the listens of the chosen recording (similarity exists mostly for 1000+).
 
 Checkpoint, decided on a holdout (``--skip-from`` the JSONL of an earlier run, so the
-rule isn't judged on the songs it was designed from): identification >= 85% and any
+rule isn't judged on the songs it was designed from; ``--only-from`` re-measures the
+designed-from songs for the side-by-side): identification >= 85% and any
 result >= 70%.
 
 Per-song output holds the playlist's contents: it is written only under a git-ignored
 path (the script refuses otherwise). Share the printed aggregates, never the JSONL.
 A ListenBrainz outage ends the run cleanly with the rows done so far; rerun with
-``--skip-from`` that JSONL to continue.
+``--skip-from`` that JSONL to continue. ``--only-from`` measures just an earlier run's songs.
 
     BYP_CONTACT=you@example.org uv run python scripts/spike_listenbrainz.py \
         --db playlist.db --playlist PL... [--limit N] [--skip-from earlier.jsonl]
@@ -180,7 +181,7 @@ def require_ignored(path: Path) -> None:
         sys.exit(f"refusing to write per-song output: {path} is not git-ignored")
 
 
-def skipped_video_ids(path: Path) -> set[str]:
+def video_ids(path: Path) -> set[str]:
     with path.open() as fh:
         return {json.loads(line)["song"]["video_id"] for line in fh if line.strip()}
 
@@ -190,7 +191,11 @@ def main() -> int:
     ap.add_argument("--db", type=Path, required=True)
     ap.add_argument("--playlist", required=True)
     ap.add_argument("--limit", type=int, help="measure only the first N songs left")
-    ap.add_argument("--skip-from", type=Path, help="JSONL of an earlier run: skip its songs")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--skip-from", type=Path, help="JSONL of an earlier run: skip its songs")
+    group.add_argument(
+        "--only-from", type=Path, help="JSONL of an earlier run: measure only its songs"
+    )
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = ap.parse_args()
 
@@ -202,8 +207,9 @@ def main() -> int:
     if not songs:
         sys.exit("no identified songs in that playlist")
     in_playlist = {norm(s.artist, s.track) for s in songs}
-    skip = skipped_video_ids(args.skip_from) if args.skip_from else set()
-    todo = [s for s in songs if s.video_id not in skip]
+    skip = video_ids(args.skip_from) if args.skip_from else set()
+    only = video_ids(args.only_from) if args.only_from else None
+    todo = [s for s in songs if s.video_id not in skip and (only is None or s.video_id in only)]
     todo = todo[: args.limit] if args.limit else todo
     if not todo:
         sys.exit("nothing left to measure")
