@@ -1,13 +1,13 @@
 """Turn a YouTube music-video title into an (artist, track) guess.
 
 No network: these are best-effort heuristics whose output ``match`` then
-confirms (or rejects) against Last.fm. Two separate jobs live here:
+confirms (or rejects) against ListenBrainz. Two separate jobs live here:
 
 - :func:`parse_title` — read artist/track out of titles like
   ``"Tame Impala - Loser (Official Video)"`` or a bare ``"La Vecina"`` posted by
   an ``"Amar Azul - Topic"`` channel.
 - :func:`norm` — a comparison key, applied to **both** sides whenever two
-  names are compared (playlist vs Last.fm), so ``"Umbrella (Orange Version)
+  names are compared (playlist vs MusicBrainz), so ``"Umbrella (Orange Version)
   ft. JAY-Z"`` and ``"umbrella"`` meet. Stored names keep their display form.
 """
 
@@ -128,7 +128,7 @@ def artist_candidates(artist: str) -> list[str]:
     """
     first = re.split(r"\s+(?:x|X|&|and|y|vs\.?)\s+|,\s*", artist, maxsplit=1)[0].strip()
     candidates = [artist]
-    # "The Ramones" is "Ramones" on Last.fm.
+    # "The Ramones" is "Ramones" on MusicBrainz.
     for variant in (
         first,
         re.sub(r"^the\s+", "", artist, flags=re.IGNORECASE),

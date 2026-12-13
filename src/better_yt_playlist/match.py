@@ -1,26 +1,18 @@
-"""Map playlist videos to a canonical (artist, track) via Last.fm.
+"""Map playlist videos to a canonical (artist, track) and MusicBrainz ids via ListenBrainz.
 
-For each live, available video without a ``track_metadata`` row: parse the
-title (:mod:`.titles`) and confirm each artist/track candidate with
-``track.getInfo`` (autocorrect on), which also canonicalizes the names. If no
-candidate confirms, fall back to ``track.search`` on the cleaned title and
-take the hit with the most listeners — not the first hit: search ranks
-scrobbles of the raw YouTube title (``"pelomusicgroup — MIRANDA! Fantasmas"``,
-26 listeners, no similarity data) above the real track (``"Miranda! —
-Fantasmas"``, ~35k). Below :data:`MIN_LISTENERS` nothing is taken,
-and a hit only counts if every word of its (normalized) track name is in the
-video title — search otherwise returns a popular *different* song
-(``"The Vamp Is Back"`` → ``"The Bitch Is Back"``).
+For each live, available video without a ``track_metadata`` row: parse the title
+(:mod:`.titles`) and search ListenBrainz's recording index for each artist/track
+candidate, accepting a hit whose names agree (exactly, or by credited artist name and
+token-equal track) and taking the most-listened of the agreeing duplicates. If nothing
+agrees, fall back to a search on the cleaned title, where a hit only counts if every word
+of its track name is in the video title and it clears :data:`WEAK_LISTENS`: search otherwise
+returns a popular *different* song (``"The Vamp Is Back"`` -> ``"The Bitch Is Back"``).
+A song whose artist is found but whose track isn't keeps just the artist MBID, enough for
+artist-level similarity.
 
-The same floor guards the parsed path: ``track.getInfo`` "confirms" any name
-someone once scrobbled, so ``"Loser - Tame Impala (Spider-Man ...)"`` read as
-artist *Loser* matches a 27-listener junk entry. A confirmation below the
-floor is only a fallback: the reversed ``Track - Artist`` order and search
-are tried first, and the junk entry is kept only if nothing better exists
-(so genuinely niche songs still match).
-
-A video nothing confirms is stored as ``not_found`` so later runs skip it
-unless ``retry`` is set. ``manual`` rows are never touched.
+A video nothing identifies is stored as ``not_found`` so later runs skip it unless
+``retry`` is set. ``manual`` rows are never touched. :func:`resolve_missing` fills the
+MBIDs of rows matched before ListenBrainz (``lastfm_search`` rows, manual rows) by name.
 """
 
 from __future__ import annotations
@@ -32,7 +24,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from .db import connect
-from .lastfm import LastfmApi, TrackInfo
 from .listenbrainz import ListenBrainzClient, ListenBrainzRequestFailed, MusicApi, RecordingHit
 from .titles import (
     Agreement,
@@ -50,7 +41,6 @@ logger = logging.getLogger("byp")
 
 # Persist progress every N videos so an interrupted run keeps its work.
 _COMMIT_EVERY = 25
-MIN_LISTENERS = 1_000
 # ListenBrainz listen counts: the floor that best separated correct search hits from wrong
 # ones in the 2026-12 spike (median 863 vs 3.5 listens; keeps 73% of the correct, 26% of the
 # wrong). A match below it is flagged weak, not refused: names agreeing is what identifies it.
@@ -58,7 +48,6 @@ WEAK_LISTENS = 46
 # Labs 503s some queries and not their shorter prefixes (a 16-word query failed, its first
 # 12 words did not): on a rejected query, try this many leading words once.
 _SHORT_QUERY_WORDS = 8
-_SEARCH_LIMIT = 10
 
 
 class MatchStatus(StrEnum):
@@ -69,16 +58,10 @@ class MatchStatus(StrEnum):
 
 class MatchSource(StrEnum):
     PARSED = "parsed"
-    LASTFM_SEARCH = "lastfm_search"  # legacy: rows matched before the move to ListenBrainz
+    LASTFM_SEARCH = "lastfm_search"  # legacy: rows matched before ListenBrainz; never written now
     LISTENBRAINZ_SEARCH = "listenbrainz_search"
     MANUAL = "manual"
     NONE = "none"
-
-
-@dataclass(frozen=True, slots=True)
-class MatchResult:
-    info: TrackInfo | None
-    source: MatchSource
 
 
 @dataclass(slots=True)
@@ -104,36 +87,6 @@ ON CONFLICT(video_id) DO UPDATE SET
 
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def identify(api: LastfmApi, title: str, channel_title: str | None) -> MatchResult:
-    """Find the Last.fm track a video is, or ``MatchResult(None, NONE)``."""
-    weak: MatchResult | None = None
-    parsed = parse_title(title, channel_title)
-    if parsed is not None:
-        artist, track = parsed
-        orders = [(artist, track), (track, artist)]
-        for first_artist, first_track in orders:
-            for a in artist_candidates(first_artist):
-                for t in track_candidates(first_track):
-                    info = api.track_info(a, t)
-                    if info is None:
-                        continue
-                    if _is_established(info):
-                        return MatchResult(info, MatchSource.PARSED)
-                    weak = weak or MatchResult(info, MatchSource.PARSED)
-
-    hits = [
-        h
-        for h in api.search_track(clean_title(title), limit=_SEARCH_LIMIT)
-        if (h.listeners or 0) >= MIN_LISTENERS and words_within(norm("", h.track)[1], title)
-    ]
-    if hits:
-        best = max(hits, key=lambda h: h.listeners or 0)
-        info = api.track_info(best.artist, best.track)
-        if info is not None:
-            return MatchResult(info, MatchSource.LASTFM_SEARCH)
-    return weak or MatchResult(None, MatchSource.NONE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,28 +221,6 @@ def _identify(
     if artist_mbid is None:
         return None
     return Identity(top.artist, track, None, artist_mbid, None, not trusted, MatchSource.PARSED)
-
-
-def _is_established(info: TrackInfo) -> bool:
-    return (info.listeners or 0) >= MIN_LISTENERS
-
-
-def store_result(conn: sqlite3.Connection, video_id: str, result: MatchResult) -> None:
-    info = result.info
-    status = MatchStatus.MATCHED if info is not None else MatchStatus.NOT_FOUND
-    conn.execute(
-        _UPSERT,
-        (
-            video_id,
-            info.artist if info else None,
-            info.track if info else None,
-            status,
-            result.source,
-            info.url if info else None,
-            info.mbid if info else None,
-            _now(),
-        ),
-    )
 
 
 def store_identity(conn: sqlite3.Connection, video_id: str, identity: Identity) -> None:

@@ -17,7 +17,8 @@
     byp serve [--host H]         the same as a web page, for a phone (serve extra)
 
 Paths are overridable with BYP_DB, BYP_CLIENT_SECRET, BYP_TOKEN. The song
-commands use BYP_SONGS_PLAYLIST (default playlist) and BYP_LASTFM_API_KEY.
+commands use BYP_SONGS_PLAYLIST (default playlist) and BYP_CONTACT (a contact address
+for the ListenBrainz User-Agent).
 """
 
 from __future__ import annotations

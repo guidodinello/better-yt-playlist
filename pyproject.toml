@@ -63,5 +63,5 @@ addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not live"]
 xfail_strict = true
 filterwarnings = ["error"]
 markers = [
-    "live: real network calls (Last.fm, yt-dlp) — opt in with `pytest -m live`",
+    "live: real network calls (ListenBrainz, yt-dlp) — opt in with `pytest -m live`",
 ]

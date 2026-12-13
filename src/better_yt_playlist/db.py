@@ -81,8 +81,8 @@ CREATE TABLE IF NOT EXISTS track_metadata (
     resolved_at    TEXT
 );
 
--- Last.fm similarity cache, keyed by the seed's normalized (artist, track) so
--- duplicate uploads share it and a corrected match reads a fresh key.
+-- LEGACY (Last.fm, no longer read or written; kept so old databases stay intact): the
+-- similarity cache keyed by the seed's normalized (artist, track).
 -- similar_fetches records when a seed was fetched, even if it had no results.
 CREATE TABLE IF NOT EXISTS similar_fetches (
     seed_artist TEXT NOT NULL,
@@ -120,8 +120,9 @@ CREATE TABLE IF NOT EXISTS similar_recordings (
     PRIMARY KEY (seed_mbid, recording_mbid)
 );
 
--- Artist-level Last.fm results (kind: similar | top_tracks) — the fallback
--- when a song has no track-level similarity. payload is a JSON list.
+-- Artist-level results, the fallback when a song has no track-level similarity. kind:
+-- lb_similar | lb_top, keyed by the artist MBID (legacy Last.fm kinds: similar | top_tracks,
+-- keyed by name, no longer read). payload is a JSON list.
 CREATE TABLE IF NOT EXISTS artist_cache (
     kind       TEXT NOT NULL,
     artist     TEXT NOT NULL,

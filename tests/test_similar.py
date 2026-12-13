@@ -217,7 +217,7 @@ def test_manual_correction_reads_a_fresh_cache_key(conn: sqlite3.Connection) -> 
 def test_similar_fills_with_artist_similarity_when_no_track_data(
     conn: sqlite3.Connection,
 ) -> None:
-    # Real shape: Last.fm has no track.getSimilar data for the seed, but does
+    # Real shape: there is no track-level similarity for the seed, but there is
     # for its artist (Zeballos → La Nueva Escuela, ...).
     seed_playlist(
         conn,
@@ -491,7 +491,7 @@ def test_ytdlp_resolver_raises_when_yt_dlp_fails(monkeypatch: pytest.MonkeyPatch
         YtDlpResolver().resolve("X", "Song")
 
 
-# --- Last.fm unavailable (error 33): serve what is cached, however old ---------
+# --- ListenBrainz unavailable: serve what is cached, however old ---------
 
 
 def test_similar_uses_stale_cache_when_listenbrainz_unavailable(conn: sqlite3.Connection) -> None:
