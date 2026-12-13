@@ -7,7 +7,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from support.fakes import FakeMusicApi, FakeResolver, music
+from support.fakes import FakeMusicApi, FakeResolver, art_mbid, music, rec_mbid
 from support.playlist import PLAYLIST, give_mbids, seed_playlist
 
 from better_yt_playlist import db
@@ -526,6 +526,45 @@ def test_similar_without_cache_raises_when_listenbrainz_unavailable(
     api.unavailable = True
     with pytest.raises(ListenBrainzUnavailable):
         similar(conn, PLAYLIST, seed, api=api, limit=5, now=NOW)
+
+
+def test_an_artist_that_needs_a_token_is_skipped_and_not_cached(
+    conn: sqlite3.Connection,
+) -> None:
+    api = music(known=[LOSER], similar_artists={"tame impala": [("Adele", 0.5)]})
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    api.needs_token = {art_mbid("Tame Impala")}
+    skipped = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)  # no raise
+    assert not any(r.artist == "Adele" for r in skipped)
+
+    api.needs_token = set()
+    after = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)
+    assert any(r.artist == "Adele" for r in after)  # asked again: the skip was not cached
+
+
+def test_a_recording_that_needs_a_token_is_skipped_and_not_cached(
+    conn: sqlite3.Connection,
+) -> None:
+    api = music(known=[LOSER], similar={("tame impala", "loser"): [_sim("Adele", "Hello", 0.9)]})
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    api.needs_token = {rec_mbid(*LOSER)}
+    similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)  # no raise
+    first = api.similar_calls
+
+    api.needs_token = set()
+    similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)
+    assert api.similar_calls == first + 1
+
+
+def test_a_cached_artist_is_served_stale_when_a_token_is_now_required(
+    conn: sqlite3.Connection,
+) -> None:
+    api = music(known=[LOSER], similar_artists={"tame impala": [("Adele", 0.5)]})
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+    fresh = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW)
+    api.needs_token = {art_mbid("Tame Impala")}
+    stale = similar(conn, PLAYLIST, seed, api=api, limit=10, now=NOW + timedelta(days=90))
+    assert stale == fresh
 
 
 def test_stale_fallback_keeps_fetched_at_so_a_working_provider_refreshes(

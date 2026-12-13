@@ -62,8 +62,15 @@ data. No account or API key is needed, only a contact address for the
 User-Agent the ListenBrainz API asks every client to send; none of this spends
 YouTube API quota.
 
+Since December 2026 ListenBrainz answers some API requests with HTTP 401 unless
+they carry a user token ("bad actors and AI scrapers"). Without
+`BYP_LISTENBRAINZ_TOKEN` such a request is skipped: that song or artist gets no
+suggestions, and it is asked again next time. A free ListenBrainz account's
+token (on its settings page) fills them in.
+
 ```bash
 export BYP_CONTACT=you@example.com        # required: your contact, sent in the User-Agent
+export BYP_LISTENBRAINZ_TOKEN=...         # optional: some ListenBrainz requests need it (below)
 export BYP_SONGS_PLAYLIST=PLxxxxxxxx     # default --playlist for the commands below
 
 byp sync "$BYP_SONGS_PLAYLIST"           # mirror it first

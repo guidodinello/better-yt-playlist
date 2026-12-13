@@ -56,6 +56,8 @@ class FakeMusicApi:
     rejected: set[str] = field(default_factory=set[str])
     # Searches answered before the service goes down (None: never).
     unavailable_after: int | None = None
+    # MBIDs whose similarity / top-recordings call needs a token (HTTP 401) the client lacks.
+    needs_token: set[str] = field(default_factory=set[str])
 
     @property
     def similar_calls(self) -> int:
@@ -89,16 +91,22 @@ class FakeMusicApi:
     def similar_recordings(self, recording_mbid: str) -> list[LbSimilarRecording]:
         self._check()
         self.calls.append(f"similar_recordings:{recording_mbid}")
+        if recording_mbid in self.needs_token:
+            raise ListenBrainzRequestFailed(f"{recording_mbid} needs a token")
         return self.similar_recording_map.get(recording_mbid, [])
 
     def similar_artists(self, artist_mbid: str) -> list[LbSimilarArtist]:
         self._check()
         self.calls.append(f"similar_artists:{artist_mbid}")
+        if artist_mbid in self.needs_token:
+            raise ListenBrainzRequestFailed(f"{artist_mbid} needs a token")
         return self.similar_artist_map.get(artist_mbid, [])
 
     def top_recordings(self, artist_mbid: str) -> list[RecordingHit]:
         self._check()
         self.calls.append(f"top_recordings:{artist_mbid}")
+        if artist_mbid in self.needs_token:
+            raise ListenBrainzRequestFailed(f"{artist_mbid} needs a token")
         return self.top.get(artist_mbid, [])
 
 

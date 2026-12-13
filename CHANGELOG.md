@@ -90,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   many for those songs
 
 ### Fixed
+- A ListenBrainz request that needs a token (HTTP 401, required for some
+  requests since 2026-12) no longer stops `byp warm` or the page: that song or
+  artist is skipped, served from a stale cache if one exists, and never cached
+  as empty. An optional `BYP_LISTENBRAINZ_TOKEN` is sent as
+  `Authorization: Token …`; a token ListenBrainz rejects is a config error.
 - While Last.fm refuses reads (error 33), `similar`, `discover`, `play`, `warm`
   and the page keep serving the cached similarity data however old, instead of
   failing once the 30-day cache expires. The cache's timestamp is left alone, so
