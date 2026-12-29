@@ -98,7 +98,6 @@ jobs:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-<<<<<<< before updating
         with:
           # Persistent homelab runners (named homelab-*) keep ~/.cache/uv on disk, so uploading
           # it is slow and pointless there; keyed on the runner name, not runner.environment,
@@ -133,13 +132,6 @@ jobs:
 
       - name: pip-audit
         run: uv run pip-audit --local --skip-editable
-=======
-
-      - name: zizmor
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uvx zizmor@1.33.1 --persona auditor --format=github .github/workflows
->>>>>>> after updating
 
   test-python:
     name: Tests (Python)
@@ -188,4 +180,4 @@ jobs:
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uvx zizmor@1.31.1 --persona auditor --format=github .github/workflows
+        run: uvx zizmor@1.33.1 --persona auditor --format=github .github/workflows
