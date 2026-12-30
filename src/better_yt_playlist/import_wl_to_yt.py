@@ -20,6 +20,7 @@ from typing import Any
 from .auth import AuthRequiredError, get_client
 from .db import DAILY_QUOTA, Quota, connect
 from .youtube import (
+    TRANSPORT_ERRORS,
     ApiError,
     PlaylistFull,
     PlaylistNotFound,
@@ -166,7 +167,7 @@ def import_remaining(
                 skipped += 1
                 idx += 1
                 logger.warning("  skipped %s (permanent): %s", vid, exc)
-            except Exception as exc:
+            except TRANSPORT_ERRORS as exc:
                 skipped += 1
                 idx += 1
                 logger.warning("  skipped %s: %s", vid, exc)

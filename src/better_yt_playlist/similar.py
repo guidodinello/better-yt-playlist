@@ -588,7 +588,9 @@ def _prefetch_youtube(
         except YoutubeLookupFailed:
             failed.add(key)
             continue
-        except Exception as exc:  # e.g. the caller's search budget ran out
+        except Exception as exc:  # noqa: BLE001 - re-raised once the finished searches are stored
+            # e.g. the caller's search budget ran out
+            logger.debug("search for %s - %s raised: %s", *todo[key], exc)
             stop = stop or exc
             continue
         _store_youtube(conn, key, hit, now)

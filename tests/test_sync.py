@@ -35,7 +35,7 @@ class _PlaylistItems:
     def __init__(self, pages: list[dict]) -> None:
         self._pages = pages
 
-    def list(self, **_kw):  # noqa: A003
+    def list(self, **_kw):
         return _Req({**self._pages[0], "_page": 0})
 
     def list_next(self, _request, response):
@@ -49,7 +49,7 @@ class _Videos:
     def __init__(self, videos: dict) -> None:
         self._videos = videos
 
-    def list(self, *, id, **_kw):  # noqa: A003
+    def list(self, *, id, **_kw):
         items = [self._videos[i] for i in id.split(",") if i in self._videos]
         return _Req({"items": items})
 
@@ -59,7 +59,7 @@ class FakeClient:
         self._pi = _PlaylistItems(pages)
         self._v = _Videos(videos)
 
-    def playlistItems(self):  # noqa: N802
+    def playlistItems(self):
         return self._pi
 
     def videos(self):

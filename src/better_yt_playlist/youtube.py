@@ -17,10 +17,13 @@ since a retried insert whose first attempt landed would add a duplicate.
 
 import re
 from collections.abc import Iterator
+from http.client import HTTPException
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
+from httplib2 import HttpLib2Error
 
 from .db import Quota
 
@@ -56,6 +59,17 @@ class PlaylistNotFound(ApiError):
     Like :class:`PlaylistFull` this is about the playlist, not the video: every
     insert in the run would fail the same way, and the video itself may be fine.
     """
+
+
+# What a call can raise when it gets no usable answer from YouTube. Kept apart from
+# ApiError on purpose: `import_remaining` records an ApiError as a permanent failure
+# of that video, and a network blip must not block it forever.
+TRANSPORT_ERRORS: tuple[type[Exception], ...] = (
+    OSError,  # timeouts, SSL and connection errors, re-raised by googleapiclient
+    HttpLib2Error,  # e.g. the server name does not resolve
+    HTTPException,  # a broken HTTP response, which httplib2 lets through
+    GoogleAuthError,  # the token refresh failed
+)
 
 
 def is_quota_exceeded(exc: HttpError) -> bool:

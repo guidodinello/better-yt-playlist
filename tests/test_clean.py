@@ -36,7 +36,7 @@ class _Videos:
     def __init__(self, available: set[str] | None) -> None:
         self.available = available
 
-    def list(self, *, id: str, **_: Any) -> _Req:  # noqa: A002, A003
+    def list(self, *, id: str, **_: Any) -> _Req:
         ids = id.split(",")
         found = ids if self.available is None else [v for v in ids if v in self.available]
         return _Req({"items": [{"id": v} for v in found]})
@@ -56,16 +56,16 @@ class PlaylistFake:
     def videos(self) -> _Videos:
         return self._videos
 
-    def playlistItems(self) -> PlaylistFake:  # noqa: N802
+    def playlistItems(self) -> PlaylistFake:
         return self
 
-    def list(self, **_: Any) -> _Req:  # noqa: A003
+    def list(self, **_: Any) -> _Req:
         return _Req({"items": list(self.items)})
 
     def list_next(self, *_: Any) -> None:
         return None
 
-    def delete(self, *, id: str) -> _Req:  # noqa: A002
+    def delete(self, *, id: str) -> _Req:
         self.deleted.append(id)
         self.items = [it for it in self.items if it["id"] != id]
         return _Req({})

@@ -14,7 +14,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .db import DAILY_QUOTA, Quota, connect, get_state, set_state
-from .youtube import QuotaExceeded, create_playlist, insert_playlist_item
+from .youtube import (
+    TRANSPORT_ERRORS,
+    ApiError,
+    QuotaExceeded,
+    create_playlist,
+    insert_playlist_item,
+)
 
 logger = logging.getLogger("byp")
 
@@ -295,7 +301,7 @@ def import_watch_later(
                 stopped = "quota"
                 logger.info("YouTube quota exhausted — stopping.")
                 break
-            except Exception as exc:
+            except (ApiError, *TRANSPORT_ERRORS) as exc:
                 skipped += 1
                 logger.warning("  skipped %s: %s", vid, exc)
     except QuotaExceeded:
