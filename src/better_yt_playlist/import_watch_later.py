@@ -6,8 +6,6 @@ Two modes:
                       Quota cost: 50 + 50 × N.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import sqlite3
@@ -73,7 +71,7 @@ def _parse_duration(entry: dict[str, Any]) -> int | None:
         return None
     try:
         return int(d)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 

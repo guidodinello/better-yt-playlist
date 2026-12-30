@@ -15,8 +15,6 @@ Reads retry on network errors and 5xx (:data:`READ_RETRIES`); writes do not,
 since a retried insert whose first attempt landed would add a duplicate.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Iterator
 from typing import Any

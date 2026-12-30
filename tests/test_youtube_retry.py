@@ -4,8 +4,6 @@ Uses googleapiclient's real ``HttpRequest`` so the test checks the library's
 retry loop, not a fake of it. Only the transport below it is stubbed.
 """
 
-from __future__ import annotations
-
 import json
 
 import httplib2

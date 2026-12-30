@@ -14,8 +14,6 @@ the correct relative order. We keep one such subsequence fixed and move only
 the complement.
 """
 
-from __future__ import annotations
-
 import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass

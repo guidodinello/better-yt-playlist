@@ -15,8 +15,6 @@ at its time limit, and early when searches fail several times in a row
 (YouTube throttling looks like that).
 """
 
-from __future__ import annotations
-
 import logging
 import sqlite3
 import threading

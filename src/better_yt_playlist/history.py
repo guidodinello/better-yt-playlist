@@ -9,8 +9,6 @@ Entries only accumulate: a video that drops out of the feed (Google's
 auto-delete) keeps its row, with ``position`` cleared.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import sqlite3

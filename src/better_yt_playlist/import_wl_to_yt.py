@@ -12,8 +12,6 @@ auth.py's ``_paths_for``). This only matters for the one-off Watch Later
 backlog; a single project is plenty once it's caught up.
 """
 
-from __future__ import annotations
-
 import logging
 import sqlite3
 from datetime import UTC, datetime

@@ -1,7 +1,5 @@
 """Sync: duration parsing, pagination, left-join enrichment, soft delete."""
 
-from __future__ import annotations
-
 import json
 
 from better_yt_playlist import db

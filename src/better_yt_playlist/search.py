@@ -10,8 +10,6 @@ words of all songs, a few thousand), not per song, so plain ``difflib`` is fast
 enough for a playlist of hundreds of songs.
 """
 
-from __future__ import annotations
-
 import difflib
 import re
 import unicodedata

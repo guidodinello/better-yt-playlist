@@ -15,8 +15,6 @@ A video nothing identifies is stored as ``not_found`` so later runs skip it unle
 MBIDs of rows matched before ListenBrainz (``lastfm_search`` rows, manual rows) by name.
 """
 
-from __future__ import annotations
-
 import logging
 import sqlite3
 from dataclasses import dataclass, field

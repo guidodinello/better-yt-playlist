@@ -5,8 +5,6 @@ When ``watch_history`` has rows (``byp import-history``), per-channel lines
 also say how many of the channel's videos were already watched (opened).
 """
 
-from __future__ import annotations
-
 import sqlite3
 from typing import Any
 

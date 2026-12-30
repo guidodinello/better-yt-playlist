@@ -1,7 +1,5 @@
 """serve: the phone page — search, the queue page and its play link, and error pages."""
 
-from __future__ import annotations
-
 import sqlite3
 from html import unescape
 

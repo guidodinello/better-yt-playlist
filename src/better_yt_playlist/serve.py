@@ -15,8 +15,6 @@ routes run in FastAPI's thread pool, a connection can't cross threads, and the
 client's rate limiter isn't thread-safe.
 """
 
-from __future__ import annotations
-
 import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing

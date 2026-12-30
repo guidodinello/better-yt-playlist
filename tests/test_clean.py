@@ -1,7 +1,5 @@
 """clean: duplicate copies and deleted/private videos are removed from the playlist."""
 
-from __future__ import annotations
-
 from typing import Any
 
 from better_yt_playlist import db

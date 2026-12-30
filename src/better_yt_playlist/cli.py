@@ -21,8 +21,6 @@ commands use BYP_SONGS_PLAYLIST (default playlist) and BYP_CONTACT (a contact ad
 for the ListenBrainz User-Agent).
 """
 
-from __future__ import annotations
-
 import argparse
 import logging
 import os

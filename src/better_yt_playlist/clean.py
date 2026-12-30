@@ -18,8 +18,6 @@ listing is the only state. Spends against each project in ``PROJECTS`` in turn,
 the same way ``import-wl-to-yt`` does.
 """
 
-from __future__ import annotations
-
 import logging
 import sqlite3
 from datetime import UTC, datetime

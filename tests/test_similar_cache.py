@@ -1,7 +1,5 @@
 """ListenBrainz similarity caches: results by recording MBID, empties short-lived."""
 
-from __future__ import annotations
-
 import sqlite3
 from datetime import UTC, datetime, timedelta
 

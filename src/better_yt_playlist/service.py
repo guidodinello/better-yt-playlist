@@ -4,8 +4,6 @@ These functions own the quota-budget bookkeeping and the console output; the
 planning maths lives in :mod:`better_yt_playlist.reorder`.
 """
 
-from __future__ import annotations
-
 import logging
 import sqlite3
 from typing import Any

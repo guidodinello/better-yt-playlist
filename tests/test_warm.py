@@ -1,7 +1,5 @@
 """warm: build every song's page queue ahead of time — paced, time-boxed, resumable."""
 
-from __future__ import annotations
-
 import sqlite3
 import threading
 

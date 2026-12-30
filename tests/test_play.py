@@ -1,7 +1,5 @@
 """play: queue building (order, mixing, cap, dedupe, shuffle), the watch link, by-artist songs."""
 
-from __future__ import annotations
-
 import sqlite3
 
 import pytest

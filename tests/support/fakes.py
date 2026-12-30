@@ -4,8 +4,6 @@ Each fake satisfies its Protocol structurally; the module-level ``_*_conforms``
 assignments make pyright flag any drift between a fake and its Protocol.
 """
 
-from __future__ import annotations
-
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
