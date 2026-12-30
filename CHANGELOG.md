@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `byp import-watch-later --api` and `byp import-wl-to-yt` still skip a video on
+  an API or network failure; any other error (such as a database error) now stops
+  the run instead of being reported as a skipped video
 - Python 3.14 or later is required (was 3.13). After upgrading, run `uv sync`
   again (`uv sync --extra serve` where `byp serve` runs)
 - Song similarity now comes from ListenBrainz and MusicBrainz instead of Last.fm,

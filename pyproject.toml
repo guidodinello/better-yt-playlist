@@ -43,7 +43,7 @@ line-length = 100
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE001", "RUF100"]
 
 [tool.pyright]
 # Strict on our own package; standard on tests (test doubles and pytest

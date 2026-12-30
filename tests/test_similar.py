@@ -470,6 +470,28 @@ def test_a_failed_search_is_skipped_and_not_cached(conn: sqlite3.Connection) -> 
     assert cached == {"b"}  # A is retried next time
 
 
+def test_an_unexpected_search_error_is_raised_after_the_finished_searches_are_stored(
+    conn: sqlite3.Connection,
+) -> None:
+    api = _api_with_similar(*(_sim(n, "Song", 0.5) for n in "ABC"))
+
+    class StopsOnA(FakeResolver):
+        def resolve(self, artist: str, track: str) -> YoutubeHit | None:
+            if artist == "A":
+                raise RuntimeError("out of search budget")
+            return FakeResolver.resolve(self, artist, track)
+
+    resolver = StopsOnA(hits={f"{n} - Song": YoutubeHit(f"v{n}", "t", "c") for n in "BC"})
+    seed = resolve_seed(conn, PLAYLIST, "loser", api=api)
+
+    with pytest.raises(RuntimeError, match="out of search budget"):
+        discover(conn, PLAYLIST, seed, api=api, resolver=resolver, limit=3, now=NOW)
+
+    other = db.connect()  # a new connection sees only what was committed
+    stored = {r["artist"] for r in other.execute("SELECT artist FROM youtube_lookups")}
+    assert stored == {"b", "c"}
+
+
 @pytest.mark.parametrize(
     ("returncode", "stdout", "expected"),
     [(0, "", None), (0, "vX\tX - Song\tX\n", YoutubeHit("vX", "X - Song", "X"))],

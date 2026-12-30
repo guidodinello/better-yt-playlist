@@ -45,10 +45,10 @@ class ReorderFake:
         self.poison = poison or set()
         self.update_calls = 0
 
-    def playlistItems(self) -> ReorderFake:  # noqa: N802
+    def playlistItems(self) -> ReorderFake:
         return self
 
-    def list(self, **_kw: object) -> _Req:  # noqa: A003
+    def list(self, **_kw: object) -> _Req:
         items = [
             {
                 "id": pid,
@@ -62,7 +62,7 @@ class ReorderFake:
     def list_next(self, *_a: object) -> None:
         return None
 
-    def update(self, *, part: str, body: Json) -> _Req | _Raiser:  # noqa: A003
+    def update(self, *, part: str, body: Json) -> _Req | _Raiser:
         self.update_calls += 1
         pid = str(body["id"])
         if pid in self.poison:

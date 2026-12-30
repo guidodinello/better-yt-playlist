@@ -1,9 +1,13 @@
 """import_remaining: permanently-failing videos are recorded and not retried."""
 
 import sqlite3
+from http.client import IncompleteRead
 from typing import Any
 
+import pytest
+from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
+from httplib2 import ServerNotFoundError
 
 from better_yt_playlist import db
 from better_yt_playlist.import_wl_to_yt import import_remaining
@@ -43,10 +47,10 @@ class InsertFake:
         self.dead = dead or set()
         self.insert_calls: list[str] = []
 
-    def playlistItems(self) -> InsertFake:  # noqa: N802
+    def playlistItems(self) -> InsertFake:
         return self
 
-    def insert(self, *, part: str, body: Json) -> _Req | _Raiser:  # noqa: A003
+    def insert(self, *, part: str, body: Json) -> _Req | _Raiser:
         vid = str(body["snippet"]["resourceId"]["videoId"])
         self.insert_calls.append(vid)
         if vid in self.dead:
@@ -109,7 +113,7 @@ def test_full_playlist_stops_run_without_marking_videos_failed(
     )
 
     class FullFake(InsertFake):
-        def insert(self, *, part: str, body: Json) -> _Req | _Raiser:  # noqa: A003
+        def insert(self, *, part: str, body: Json) -> _Req | _Raiser:
             self.insert_calls.append(str(body["snippet"]["resourceId"]["videoId"]))
             return _Raiser(full)
 
@@ -137,7 +141,7 @@ def test_missing_playlist_stops_run_without_marking_videos_failed(
     )
 
     class MissingFake(InsertFake):
-        def insert(self, *, part: str, body: Json) -> _Req | _Raiser:  # noqa: A003
+        def insert(self, *, part: str, body: Json) -> _Req | _Raiser:
             self.insert_calls.append(str(body["snippet"]["resourceId"]["videoId"]))
             return _Raiser(missing)
 
@@ -180,3 +184,61 @@ def test_summary_counts_only_watch_later_videos(tmp_path: Any, monkeypatch: Any)
         "skipped": 0,
         "failed": 1,
     }
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("timed out"),
+        ServerNotFoundError("unable to find the server"),
+        IncompleteRead(b""),
+        RefreshError("invalid_grant"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_network_failure_skips_the_video_and_a_later_run_retries_it(
+    tmp_path: Any, monkeypatch: Any, error: Exception
+) -> None:
+    monkeypatch.setenv("BYP_DB", str(tmp_path / "wl.db"))
+    conn = db.connect()
+    _seed_wl(conn, ["v1", "v2"])
+
+    pending = [error]  # only the first insert fails
+
+    class FlakyFake(InsertFake):
+        def insert(self, *, part: str, body: Json) -> _Req | _Raiser:
+            request = super().insert(part=part, body=body)
+            return _Raiser(pending.pop()) if pending else request
+
+    fake = FlakyFake()
+    monkeypatch.setattr(
+        "better_yt_playlist.import_wl_to_yt.get_client", lambda project="default": fake
+    )
+
+    result = import_remaining(TARGET, conn=conn)
+    assert (result["imported"], result["skipped"]) == (1, 1)
+    assert fake.insert_calls == ["v1", "v2"]
+    assert conn.execute("SELECT count(*) FROM import_failures").fetchone()[0] == 0
+
+    fake.insert_calls.clear()
+    assert import_remaining(TARGET, conn=conn)["imported"] == 1
+    assert fake.insert_calls == ["v1"]
+
+
+def test_database_error_after_an_insert_stops_the_run(tmp_path: Any, monkeypatch: Any) -> None:
+    monkeypatch.setenv("BYP_DB", str(tmp_path / "wl.db"))
+    conn = db.connect()
+    _seed_wl(conn, ["v1", "v2"])
+    fake = InsertFake()
+    monkeypatch.setattr(
+        "better_yt_playlist.import_wl_to_yt.get_client", lambda project="default": fake
+    )
+
+    def locked(*_: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db.Quota, "charge", locked)
+
+    with pytest.raises(sqlite3.OperationalError):
+        import_remaining(TARGET, conn=conn)
+    assert fake.insert_calls == ["v1"]  # nothing else is inserted that can't be recorded
