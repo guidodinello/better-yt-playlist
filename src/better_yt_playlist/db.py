@@ -5,8 +5,6 @@ order and a log of API quota spent. Primary key is ``playlist_item_id`` (not
 ``video_id``) because a playlist may contain the same video more than once.
 """
 
-from __future__ import annotations
-
 import os
 import sqlite3
 from datetime import UTC, datetime

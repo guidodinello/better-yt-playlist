@@ -30,8 +30,6 @@ or artist never fetched still raises. An error is never cached.
 already has, the seed's own included: new songs *and* new names.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import sqlite3

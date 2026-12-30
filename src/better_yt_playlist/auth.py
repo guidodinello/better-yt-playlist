@@ -11,8 +11,6 @@ flow. Progress is never lost because it lives in the ``target_order`` table,
 not in the credentials.
 """
 
-from __future__ import annotations
-
 import os
 from pathlib import Path
 from typing import Any, cast

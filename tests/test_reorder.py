@@ -1,7 +1,5 @@
 """The reorder planner: correctness and the N - LIS move-count bound."""
 
-from __future__ import annotations
-
 import random
 
 import pytest

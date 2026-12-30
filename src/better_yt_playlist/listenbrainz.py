@@ -29,8 +29,6 @@ Responses are parsed here into small frozen dataclasses, skipping entries that l
 a name or an MBID.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import random
@@ -351,7 +349,7 @@ class ListenBrainzClient:
 def _decode(body: bytes) -> Any:
     try:
         return json.loads(body)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except json.JSONDecodeError, UnicodeDecodeError:
         return None
 
 

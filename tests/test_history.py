@@ -1,7 +1,5 @@
 """import-history: the watch history feed is stored, deduplicated, and only accumulates."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from typing import Any

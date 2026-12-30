@@ -1,7 +1,5 @@
 """CLI: a ListenBrainz outage must not fail the nightly `match` and `warm` steps."""
 
-from __future__ import annotations
-
 import logging
 from pathlib import Path
 

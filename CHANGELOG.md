@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Python 3.14 or later is required (was 3.13). After upgrading, run `uv sync`
+  again (`uv sync --extra serve` where `byp serve` runs)
 - Song similarity now comes from ListenBrainz and MusicBrainz instead of Last.fm,
   whose read API became Pro-only on 2026-12-01. `byp match`, `byp similar`,
   `byp discover`, `byp play`, `byp warm` and `byp serve` need `BYP_CONTACT` (a

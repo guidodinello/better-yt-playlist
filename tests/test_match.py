@@ -1,7 +1,5 @@
 """match: titles -> ListenBrainz identity (names and MBIDs), stored in track_metadata."""
 
-from __future__ import annotations
-
 import sqlite3
 
 import pytest

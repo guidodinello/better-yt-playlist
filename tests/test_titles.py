@@ -1,7 +1,5 @@
 """titles: (artist, track) parsing from video titles, and the comparison key."""
 
-from __future__ import annotations
-
 import pytest
 
 from better_yt_playlist.titles import (

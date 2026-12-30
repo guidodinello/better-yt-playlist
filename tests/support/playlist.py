@@ -1,7 +1,5 @@
 """Seed the local mirror directly, for tests that start after a sync."""
 
-from __future__ import annotations
-
 import sqlite3
 from collections.abc import Sequence
 

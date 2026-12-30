@@ -7,8 +7,6 @@ queues are capped at :data:`WATCH_VIDEOS_MAX` and the per-song links are
 printed too as a fallback.
 """
 
-from __future__ import annotations
-
 import random
 import sqlite3
 from collections.abc import Sequence

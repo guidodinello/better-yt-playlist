@@ -11,8 +11,6 @@ confirms (or rejects) against ListenBrainz. Two separate jobs live here:
   ft. JAY-Z"`` and ``"umbrella"`` meet. Stored names keep their display form.
 """
 
-from __future__ import annotations
-
 import re
 import unicodedata
 from enum import IntEnum

@@ -32,8 +32,6 @@ ListenBrainz outage ends the run cleanly with the rows done so far; rerun with
 Rate limit: ListenBrainz asks for at most one call per second (the client paces itself).
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import sqlite3

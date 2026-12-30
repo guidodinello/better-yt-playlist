@@ -6,8 +6,6 @@ DuckDB SQL dialect (window functions, ``regexp_matches``, ``list`` aggregates,
 tables without copying anything.
 """
 
-from __future__ import annotations
-
 import csv
 import io
 import json

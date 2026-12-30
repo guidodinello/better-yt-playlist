@@ -1,7 +1,5 @@
 """search: normalization, any-order words, prefixes, typos, and ranking."""
 
-from __future__ import annotations
-
 import pytest
 
 from better_yt_playlist.search import normalize, search, words

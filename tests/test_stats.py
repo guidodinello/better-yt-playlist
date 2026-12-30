@@ -1,7 +1,5 @@
 """stats: facts about the live entries of a playlist, with watched counts when history exists."""
 
-from __future__ import annotations
-
 from typing import Any
 
 from better_yt_playlist import db
