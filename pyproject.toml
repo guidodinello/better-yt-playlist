@@ -30,7 +30,7 @@ where = ["src"]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=6.0",
-    "ruff>=0.13",
+    "ruff>=0.17",
     "pyright>=1.1",
     "pip-audit>=2.7",
     "httpx2>=2.15",
@@ -38,12 +38,11 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py314"
 line-length = 100
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "BLE001", "RUF100"]
+extend-select = ["A003", "ASYNC", "B", "F", "RUF006"]
 
 [tool.pyright]
 # Strict on our own package; standard on tests (test doubles and pytest

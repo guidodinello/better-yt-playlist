@@ -67,7 +67,11 @@ def fetch_history_lines(browser: str) -> list[str]:
     """Run yt-dlp on the history feed; fail rather than return a partial read."""
     try:
         result = subprocess.run(
-            ytdlp_history_cmd(browser), capture_output=True, text=True, timeout=FETCH_TIMEOUT_S
+            ytdlp_history_cmd(browser),
+            capture_output=True,
+            text=True,
+            timeout=FETCH_TIMEOUT_S,
+            check=False,
         )
     except FileNotFoundError:
         raise SystemExit("yt-dlp not found. Install it: uv tool install yt-dlp") from None

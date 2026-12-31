@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `byp import-watch-later` (with or without `--api`) no longer reports Watch Later
+  as empty when yt-dlp fails: if it fails and returns no videos, the command exits
+  1 and shows yt-dlp's exit code and error. Before, it exited 0, except that
+  `--api` already exited 1 for cookie and "Unable to extract" errors. If yt-dlp
+  succeeds but returns no videos, the command says Watch Later is empty or
+  couldn't be read
+
 ### Changed
 - `byp import-watch-later --api` and `byp import-wl-to-yt` still skip a video on
   an API or network failure; any other error (such as a database error) now stops

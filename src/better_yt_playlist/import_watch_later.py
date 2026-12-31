@@ -26,6 +26,21 @@ logger = logging.getLogger("byp")
 
 INSERT_COST = 50
 
+# yt-dlp can exit 0 without printing a video, so an empty list can't be told from a failed read.
+NO_VIDEOS = "yt-dlp returned no videos: Watch Later is empty, or it couldn't be read."
+
+
+def _read_error(browser: str, result: subprocess.CompletedProcess[str]) -> SystemExit:
+    """The error for a yt-dlp run that failed without returning a single video."""
+    stderr = result.stderr.strip()
+    hint = ""
+    if "Unable to extract" in stderr or "cookies" in stderr.lower():
+        hint = "\nMake sure you are logged into YouTube in that browser."
+    return SystemExit(
+        f"yt-dlp could not read Watch Later from {browser} (exit {result.returncode}).{hint}\n"
+        f"Error: {stderr[-300:]}"
+    )
+
 
 def fetch_watch_later_ids(browser: str = "chrome") -> list[str]:
     """Read Watch Later video IDs from the browser via yt-dlp."""
@@ -40,7 +55,7 @@ def fetch_watch_later_ids(browser: str = "chrome") -> list[str]:
         "https://www.youtube.com/playlist?list=WL",
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
         raise SystemExit("yt-dlp not found. Install it: pip install yt-dlp") from None
     except subprocess.TimeoutExpired:
@@ -60,13 +75,7 @@ def fetch_watch_later_ids(browser: str = "chrome") -> list[str]:
             ids.append(vid)
 
     if not ids and result.returncode != 0:
-        stderr = result.stderr.strip()
-        if "Unable to extract" in stderr or "cookies" in stderr.lower():
-            raise SystemExit(
-                f"yt-dlp could not read Watch Later from {browser}.\n"
-                "Make sure you are logged into YouTube in that browser.\n"
-                f"Error: {stderr[:200]}"
-            )
+        raise _read_error(browser, result)
 
     return ids
 
@@ -115,7 +124,7 @@ def import_watch_later_local(
         "https://www.youtube.com/playlist?list=WL",
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
         raise SystemExit("yt-dlp not found. Install it: pip install yt-dlp") from None
     except subprocess.TimeoutExpired:
@@ -132,7 +141,9 @@ def import_watch_later_local(
             continue
 
     if not entries:
-        logger.info("Watch Later is empty or unreadable.")
+        if result.returncode != 0:
+            raise _read_error(browser, result)
+        logger.info(NO_VIDEOS)
         return {"videos": 0, "inserted": 0, "skipped": 0}
 
     logger.info("found %d videos in Watch Later", len(entries))
@@ -230,7 +241,7 @@ def import_watch_later(
     logger.info("reading Watch Later from %s ...", browser)
     video_ids = fetch_watch_later_ids(browser)
     if not video_ids:
-        logger.info("Watch Later is empty.")
+        logger.info(NO_VIDEOS)
         return {"videos": 0, "imported": 0, "skipped": 0, "quota_spent": 0}
 
     logger.info("found %d videos in Watch Later", len(video_ids))

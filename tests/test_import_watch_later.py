@@ -1,13 +1,15 @@
-"""import_watch_later (--api): which insert failures skip a video and which end the run."""
+"""import-watch-later: a failed read is an error; which insert failures skip a video."""
 
 import sqlite3
+import subprocess
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 from googleapiclient.errors import HttpError
 
 from better_yt_playlist import db
-from better_yt_playlist.import_watch_later import import_watch_later
+from better_yt_playlist.import_watch_later import import_watch_later, import_watch_later_local
 
 Json = dict[str, Any]
 
@@ -83,3 +85,79 @@ def test_database_error_after_an_insert_stops_the_run(
     with pytest.raises(sqlite3.OperationalError):
         import_watch_later(name=NAME, client=client, conn=conn)
     assert client.insert_calls == ["v1"]
+
+
+@pytest.fixture
+def empty_conn(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    monkeypatch.setenv("BYP_DB", str(tmp_path / "wl.db"))
+    conn = db.connect()
+    yield conn
+    conn.close()
+
+
+def _fake_yt_dlp(
+    monkeypatch: pytest.MonkeyPatch, *, returncode: int, stdout: str = "", stderr: str = ""
+) -> None:
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+
+    monkeypatch.setattr("subprocess.run", run)
+
+
+def _local(conn: sqlite3.Connection) -> Json:
+    return import_watch_later_local(conn=conn)
+
+
+def _local_dry_run(conn: sqlite3.Connection) -> Json:
+    return import_watch_later_local(conn=conn, dry_run=True)
+
+
+def _api(conn: sqlite3.Connection) -> Json:
+    return import_watch_later(name=NAME, client=_Client(), conn=conn)
+
+
+@pytest.mark.parametrize("run_import", [_local, _local_dry_run, _api])
+def test_failed_read_is_an_error_not_an_empty_playlist(
+    run_import: Callable[[sqlite3.Connection], Json],
+    empty_conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_yt_dlp(monkeypatch, returncode=1, stderr="ERROR: HTTP Error 503: Service Unavailable\n")
+
+    with pytest.raises(SystemExit, match=r"(?s)\(exit 1\).*HTTP Error 503") as stopped:
+        run_import(empty_conn)
+
+    assert "logged into" not in str(stopped.value)  # a 503 is not a login problem
+    assert empty_conn.execute("SELECT count(*) FROM playlist_items").fetchone()[0] == 0
+
+
+def test_cookie_error_says_to_check_the_login(
+    empty_conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_yt_dlp(monkeypatch, returncode=1, stderr="ERROR: could not find chrome cookies\n")
+
+    with pytest.raises(SystemExit, match="logged into YouTube"):
+        _local(empty_conn)
+
+
+@pytest.mark.parametrize("run_import", [_local_dry_run, _api])
+def test_no_videos_from_a_successful_run_is_not_an_error(
+    run_import: Callable[[sqlite3.Connection], Json],
+    empty_conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _fake_yt_dlp(monkeypatch, returncode=0)
+
+    with caplog.at_level("INFO", logger="byp"):
+        assert run_import(empty_conn)["videos"] == 0
+
+    assert "Watch Later is empty, or it couldn't be read." in caplog.text
+
+
+def test_partial_read_still_imports_what_it_got(
+    empty_conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_yt_dlp(monkeypatch, returncode=1, stdout='{"id": "v1"}\n', stderr="ERROR: one failed\n")
+
+    assert _local(empty_conn)["inserted"] == 1
