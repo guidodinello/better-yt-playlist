@@ -141,14 +141,18 @@ def test_cookie_error_says_to_check_the_login(
 
 
 @pytest.mark.parametrize("run_import", [_local_dry_run, _api])
-def test_empty_watch_later_is_not_an_error(
+def test_no_videos_from_a_successful_run_is_not_an_error(
     run_import: Callable[[sqlite3.Connection], Json],
     empty_conn: sqlite3.Connection,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _fake_yt_dlp(monkeypatch, returncode=0)
 
-    assert run_import(empty_conn)["videos"] == 0
+    with caplog.at_level("INFO", logger="byp"):
+        assert run_import(empty_conn)["videos"] == 0
+
+    assert "Watch Later is empty, or it couldn't be read." in caplog.text
 
 
 def test_partial_read_still_imports_what_it_got(

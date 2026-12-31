@@ -26,6 +26,9 @@ logger = logging.getLogger("byp")
 
 INSERT_COST = 50
 
+# yt-dlp can exit 0 without printing a video, so an empty list can't be told from a failed read.
+NO_VIDEOS = "yt-dlp returned no videos: Watch Later is empty, or it couldn't be read."
+
 
 def _read_error(browser: str, result: subprocess.CompletedProcess[str]) -> SystemExit:
     """The error for a yt-dlp run that failed without returning a single video."""
@@ -140,7 +143,7 @@ def import_watch_later_local(
     if not entries:
         if result.returncode != 0:
             raise _read_error(browser, result)
-        logger.info("Watch Later is empty.")
+        logger.info(NO_VIDEOS)
         return {"videos": 0, "inserted": 0, "skipped": 0}
 
     logger.info("found %d videos in Watch Later", len(entries))
@@ -238,7 +241,7 @@ def import_watch_later(
     logger.info("reading Watch Later from %s ...", browser)
     video_ids = fetch_watch_later_ids(browser)
     if not video_ids:
-        logger.info("Watch Later is empty.")
+        logger.info(NO_VIDEOS)
         return {"videos": 0, "imported": 0, "skipped": 0, "quota_spent": 0}
 
     logger.info("found %d videos in Watch Later", len(video_ids))
